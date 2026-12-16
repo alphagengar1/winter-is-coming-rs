@@ -50,7 +50,13 @@ pub fn light_appearance(mtm: MainThreadMarker) -> bool {
 
 impl Host for SystemHost {
     fn windows(&mut self, out: &mut Vec<WindowInfo>) {
-        self.reader.latest(out);
+        if NSEvent::pressedMouseButtons() != 0 {
+            // A window may be moving: read it now, so piles and lights stay on its edge. Waiting on
+            // the window server costs a few ms per frame, only while a button is held.
+            self.reader.read_now(out);
+        } else {
+            self.reader.latest(out);
+        }
     }
 
     fn classify(&mut self, id: i64, elapsed: f64) -> VanishDecision {
@@ -92,17 +98,23 @@ impl Host for SystemHost {
 
 /// Reads the window list on its own thread. Asking the window server for it takes from under a
 /// millisecond to over 10 ms depending on what the server is doing, and that wait must not hold up
-/// a frame. Each request returns the list from the previous request (one poll interval old, a frame
-/// while a window is dragged) and starts a new read.
+/// a frame while nothing moves. Each request then returns the list from the previous request (one
+/// poll interval old) and starts a new read. While a mouse button is down a window may be moving,
+/// so the host reads on the main thread instead ([`read_now`](Self::read_now)).
 struct WindowReader {
     shared: Arc<(Mutex<ReaderState>, Condvar)>,
-    have_result: bool,
+    /// Results older than this request number are not used
+    wanted: u64,
+    my_pid: i32,
+    list: WindowList,
 }
 
 #[derive(Default)]
 struct ReaderState {
-    requested: bool,
-    fresh: bool,
+    /// Number of the newest request
+    requested: u64,
+    /// Request number the stored list answers
+    answered: u64,
     windows: Vec<WindowInfo>,
 }
 
@@ -114,26 +126,38 @@ impl WindowReader {
             .name("window-list".into())
             .spawn(move || reader_loop(&s))
             .expect("window-list thread");
-        Self { shared, have_result: false }
+        // Request 1 is the first read; the first `latest` waits for it so the model starts with real windows
+        let mut r = Self { shared, wanted: 1, my_pid: std::process::id() as i32, list: WindowList::default() };
+        r.request();
+        r
     }
 
-    /// Copy the newest finished list into `out` and start the next read
+    fn request(&mut self) -> u64 {
+        let (lock, cv) = &*self.shared;
+        let mut st = lock.lock().unwrap();
+        st.requested += 1;
+        cv.notify_one();
+        st.requested
+    }
+
+    /// Copy the newest usable list into `out` and start the next read
     fn latest(&mut self, out: &mut Vec<WindowInfo>) {
         let (lock, cv) = &*self.shared;
         let mut st = lock.lock().unwrap();
-        if !self.have_result {
-            // The very first read waits, so the model starts with real windows
-            st.requested = true;
-            cv.notify_one();
-            while !st.fresh {
-                st = cv.wait(st).unwrap();
-            }
-            self.have_result = true;
+        while st.answered < self.wanted {
+            st = cv.wait(st).unwrap();
         }
-        st.fresh = false;
         out.extend_from_slice(&st.windows);
-        st.requested = true;
+        st.requested += 1;
         cv.notify_one();
+    }
+
+    /// Read the list on this thread, for when an old one will not do
+    fn read_now(&mut self, out: &mut Vec<WindowInfo>) {
+        read_windows(&mut self.list, self.my_pid);
+        out.extend_from_slice(self.list.as_slice());
+        // Anything the thread started before this read is older: wait for a read started after it
+        self.wanted = self.request();
     }
 }
 
@@ -141,19 +165,21 @@ fn reader_loop(shared: &(Mutex<ReaderState>, Condvar)) {
     let (lock, cv) = shared;
     let my_pid = std::process::id() as i32;
     let mut list = WindowList::default();
+    let mut done = 0;
     loop {
-        {
+        let n = {
             let mut st = lock.lock().unwrap();
-            while !st.requested {
+            while st.requested == done {
                 st = cv.wait(st).unwrap();
             }
-            st.requested = false;
-        }
+            st.requested
+        };
         read_windows(&mut list, my_pid);
+        done = n;
         let mut st = lock.lock().unwrap();
         st.windows.clear();
         st.windows.extend_from_slice(list.as_slice());
-        st.fresh = true;
+        st.answered = n;
         cv.notify_all();
     }
 }

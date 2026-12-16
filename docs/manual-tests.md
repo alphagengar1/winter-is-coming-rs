@@ -145,13 +145,10 @@ so you do not have to wait for them.
 
 ### Christmas lights
 
-- [ ] Warm White and Multicolored: a string hangs just under the menu bar on every display, and another along the top of the frontmost window.
+- [ ] Warm White and Multicolored: a string hangs just under the menu bar on every display (none on windows: a string on a window trailed behind it when dragged).
 - [ ] Bulbs twinkle slowly and independently. Nothing blinks in unison or flashes.
 - [ ] Each bulb has a soft glow that tints the snow piled next to it.
 - [ ] The wire sags between pins and stirs slightly; more in a Snowstorm.
-- [ ] Drag the front window: its lights move with it. Bring another window forward: the string moves to that one.
-- [ ] The window string starts to the right of the close/minimize/zoom buttons and hangs no more than a few points into the title bar.
-- [ ] Click the window's controls, toolbar and tabs under the lights: every click lands.
 - [ ] Light Brightness (Dim, Normal, Bright) and Light Density (Sparse, Normal, Dense) change at once. Off removes them at once.
 
 ### Window frost

@@ -216,7 +216,7 @@ fn drawing_registers_art_once_and_pushes_expected_sprites() {
     assert!(sink.sprites.iter().all(|p| p.layer == layer::FRONT && p.w.is_finite()));
     assert_eq!(sink.sprites[8].tex, art.sleigh);
 
-    // Lights: a string under the menu bar plus one on the front window
+    // Lights: one string under the menu bar, none on windows
     sink.sprites.clear();
     s.settings.companion = CursorPreset::None;
     s.settings.lights = LightMode::Multi;
@@ -225,7 +225,7 @@ fn drawing_registers_art_once_and_pushes_expected_sprites() {
     let bulbs = sink.sprites.iter().filter(|p| p.tex == art.bulb).count();
     let glows = sink.sprites.iter().filter(|p| p.tex == art.light_glow).count();
     let top = lights::count(1420.0, s.settings.light_spacing) + 1;
-    assert!(bulbs > top && bulbs == glows, "bulbs {bulbs}, top string {top}");
+    assert!(bulbs == top && bulbs == glows, "bulbs {bulbs}, top string {top}");
     assert!(sink.sprites.iter().filter(|p| p.tex == art.light_glow).all(|p| p._pad & 1 == 1));
     // Bulbs hang just under the menu bar
     let first = sink.sprites.iter().find(|p| p.tex == art.bulb).unwrap();

@@ -186,9 +186,9 @@ impl FestiveArt {
 
     // MARK: Lights
 
-    /// Strings of lights along the top of the display (just under the menu bar) and along the top edge
-    /// of the frontmost window. Bulbs hang at most 8 pt below the edge and skip the first 80 pt of a
-    /// window, so they stay clear of its controls and title.
+    /// A string of lights along the top of the display, just under the menu bar. (The Swift app also
+    /// hung one on the frontmost window; an overlay can only learn where a window is after it moved,
+    /// so that string trailed visibly behind a dragged window and was dropped.)
     pub fn draw_lights(&self, sink: &mut dyn SpriteSink, v: &DisplayView<'_>) {
         let s = v.settings;
         if s.lights == LightMode::Off {
@@ -197,18 +197,8 @@ impl FestiveArt {
         let d = v.display;
         let top = v.top_inset.max(2.0);
         let wind = v.wind.sample(d.min_x + d.width / 2.0, d.max_y() - 40.0).0;
-        let front = v.surfaces.windows().next();
         for pass in 0..3 {
             self.light_string(sink, s, v.time, wind, pass, d.min_x + 10.0, d.max_x() - 10.0, d.max_y() - top, 0, |_| true);
-            if let Some(w) = front {
-                let r = w.rect();
-                if r.max_y() < d.max_y() - top - 20.0 && r.width > 220.0 {
-                    let f = &w.field;
-                    self.light_string(sink, s, v.time, wind, pass, r.min_x + 80.0, r.max_x() - 18.0, r.max_y() - 1.0, 2, |x| {
-                        x >= d.min_x && x < d.max_x() && f.col(x).is_some_and(|c| f.visible()[c])
-                    });
-                }
-            }
         }
     }
 
