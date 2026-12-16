@@ -26,6 +26,45 @@ pub struct DisplayView<'a> {
     pub settings: &'a AppSettings,
     pub surfaces: &'a SurfaceManager,
     pub wind: &'a WindField,
+    /// Claude Code session status shown on the light strand
+    pub status: StatusGlow,
+}
+
+/// Claude Code session status on the light strand under the menu bar. It shows even when the
+/// Christmas lights are off: a short strand appears in the middle while there is something to show.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum StatusGlow {
+    #[default]
+    None,
+    /// A permission request or a question waits: the bulbs pulse amber
+    Waiting,
+    /// A session finished at `since` (same clock as [`DisplayView::time`]): the bulbs blink white
+    Done { since: f64 },
+}
+
+/// Seconds the bulbs blink after a session is done
+pub const DONE_BLINK: f64 = 4.0;
+/// Width of the strand shown for status while the lights are off (pt)
+pub const STATUS_STRAND: f64 = 320.0;
+const AMBER: [f64; 3] = [1.0, 0.62, 0.1];
+const ICE: [f64; 3] = [0.85, 0.95, 1.0];
+
+impl StatusGlow {
+    /// Bulb colour and brightness at `time`, or `None` when there is nothing to show
+    pub fn at(self, time: f64) -> Option<([f64; 3], f64)> {
+        match self {
+            StatusGlow::None => None,
+            StatusGlow::Waiting => Some((AMBER, 0.55 + 0.45 * (0.5 + 0.5 * (time * 2.4).sin()))),
+            StatusGlow::Done { since } => {
+                let t = time - since;
+                if !(0.0..DONE_BLINK).contains(&t) {
+                    return None;
+                }
+                let on = ((t * 6.0).floor() as i64) % 2 == 0;
+                Some((ICE, if on { 1.0 } else { 0.15 }))
+            }
+        }
+    }
 }
 
 /// Atlas slots of the festive artwork. Make once with [`FestiveArt::register`] and share across
@@ -191,14 +230,22 @@ impl FestiveArt {
     /// so that string trailed visibly behind a dragged window and was dropped.)
     pub fn draw_lights(&self, sink: &mut dyn SpriteSink, v: &DisplayView<'_>) {
         let s = v.settings;
-        if s.lights == LightMode::Off {
+        let glow = v.status.at(v.time);
+        if s.lights == LightMode::Off && glow.is_none() {
             return;
         }
         let d = v.display;
         let top = v.top_inset.max(2.0);
         let wind = v.wind.sample(d.min_x + d.width / 2.0, d.max_y() - 40.0).0;
+        let (min_x, max_x) = if s.lights == LightMode::Off {
+            let mid = d.min_x + d.width / 2.0;
+            let half = (STATUS_STRAND / 2.0).min(d.width / 2.0 - 10.0);
+            (mid - half, mid + half)
+        } else {
+            (d.min_x + 10.0, d.max_x() - 10.0)
+        };
         for pass in 0..3 {
-            self.light_string(sink, s, v.time, wind, pass, d.min_x + 10.0, d.max_x() - 10.0, d.max_y() - top, 0, |_| true);
+            self.light_string(sink, s, v.time, wind, pass, min_x, max_x, d.max_y() - top, 0, glow, |_| true);
         }
     }
 
@@ -216,6 +263,7 @@ impl FestiveArt {
         max_x: f64,
         y: f64,
         seed_index: usize,
+        glow: Option<([f64; 3], f64)>,
         visible: impl Fn(f64) -> bool,
     ) {
         let spacing = s.light_spacing.max(4.0);
@@ -231,8 +279,13 @@ impl FestiveArt {
             // The string stirs a little in the wind
             let sway = (time * 1.3 + i as f64 * 0.7).sin() * (0.4 + wind.abs() / 60.0).min(1.6);
             let p = (x + sway, y - 1.0 - lights::sag(offset));
-            let col = if s.lights == LightMode::Warm { WARM } else { MULTI[(i + seed_index) % MULTI.len()] };
-            let level = lights::brightness(i + seed_index * 31, time) * s.light_brightness;
+            let (col, level) = match glow {
+                Some((c, l)) => (c, l * s.light_brightness.max(1.0)),
+                None => {
+                    let col = if s.lights == LightMode::Warm { WARM } else { MULTI[(i + seed_index) % MULTI.len()] };
+                    (col, lights::brightness(i + seed_index * 31, time) * s.light_brightness)
+                }
+            };
             match pass {
                 0 => {
                     let g = Sprite::new(p.0 as f32, (p.1 - 4.0) as f32, 30.0, 30.0, 0, 0).additive();

@@ -107,6 +107,14 @@ pub struct AppSettings {
     pub pause_on_battery: bool,
     pub pause_on_low_power: bool,
     pub respect_reduce_motion: bool,
+
+    // Claude Code session status
+    /// Show cards for permission requests and finished sessions
+    pub claude_cards: bool,
+    /// A short system sound when a request arrives or a session is done (Mute All Sound mutes it)
+    pub claude_sounds: bool,
+    /// Control-Shift-Y / Control-Shift-N answer the newest permission card
+    pub claude_hotkeys: bool,
 }
 
 impl Default for AppSettings {
@@ -146,6 +154,9 @@ impl Default for AppSettings {
             pause_on_battery: false,
             pause_on_low_power: false,
             respect_reduce_motion: true,
+            claude_cards: true,
+            claude_sounds: true,
+            claude_hotkeys: true,
         }
     }
 }

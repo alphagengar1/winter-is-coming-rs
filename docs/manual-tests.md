@@ -222,3 +222,22 @@ Use Show an Event Now repeatedly; it cycles through them in this order.
 - [ ] Particle budget at Light: visibly fewer flakes.
 - [ ] Display sleep and wake, lock and unlock: snow resumes where it was, no stutter or burst.
 - [ ] Connect or disconnect a display while running: overlays appear on and leave the right screens.
+
+## Claude Code status
+
+Run these first: they check what the Linux tests cannot.
+
+- [ ] Preferences → Claude → Connect Claude Code: `~/.claude/settings.json` gets eight `winter-claude` hook entries, a `settings.json.winter-backup` appears next to it, and other hooks are still there. The status line says "Connected".
+- [ ] In Ghostty, start `claude` in a project and ask for a command that needs permission. A card appears at the top right with the command, Allow, Deny, Answer in Terminal and Open. Its title ends with "Ghostty" (if it says "Claude Code", the `TERM_PROGRAM` header did not arrive: tell the thread).
+- [ ] Does Ghostty show its own prompt while the card is up? Note yes or no. Allow on the card: the command runs. Answer in Terminal: the Ghostty prompt takes over and the card closes.
+- [ ] Answer a request in Ghostty while the card is up: the card closes within a second.
+- [ ] In the Claude desktop app's Code tab, trigger a permission request. The card title ends with "Claude app". Allow on the card: the app's own prompt goes away and the tool runs.
+- [ ] Control-Shift-Y allows and Control-Shift-N denies the newest card, from any app. With no card on screen, the keys reach the front app as usual.
+- [ ] When a session finishes: a "Done" card with Claude's first line, a short sound, and the lights under the menu bar blink for four seconds (also with Christmas Lights off). The card goes away after ten seconds.
+- [ ] While a request waits, the lights glow amber and a number shows beside the ❄︎.
+- [ ] Open on a Ghostty card: the right Ghostty tab comes forward (macOS asks once for Automation permission). With two tabs in different folders, the right one wins.
+- [ ] Open on a Claude-app card: the Claude app comes forward.
+- [ ] ❄︎ menu → Claude Sessions lists each session with its state; clicking one opens it.
+- [ ] Pause Snow, then trigger a request: the card still appears.
+- [ ] Quit WinterIsComing while Claude Code runs: Claude Code shows its normal prompts and no errors block it.
+- [ ] Disconnect Claude Code: the app's hook entries are gone from `settings.json`, other entries unchanged.

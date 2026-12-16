@@ -15,6 +15,7 @@ struct Sim {
     festive: Festive,
     settings: AppSettings,
     time: f64,
+    status: StatusGlow,
 }
 
 impl Sim {
@@ -34,6 +35,7 @@ impl Sim {
             festive: Festive::new(7),
             settings,
             time: 0.0,
+            status: StatusGlow::None,
         }
     }
 
@@ -60,6 +62,7 @@ impl Sim {
             settings: &self.settings,
             surfaces: &self.surfaces,
             wind: &self.wind,
+            status: self.status,
         }
     }
 
@@ -256,4 +259,47 @@ fn frost_grows_on_still_windows_and_penguin_stands_on_snow() {
     let ground = &s.surfaces.surface(SurfaceManager::ground_id(1)).unwrap().field;
     let covered = !ground.col(x).is_some_and(|c| ground.visible()[c]);
     assert_eq!(peng, if covered { 0 } else { 1 });
+}
+
+#[test]
+fn status_glow_draws_when_lights_off() {
+    let mut s = Sim::new();
+    let mut sink = RecordingSink::default();
+    let art = FestiveArt::register(&mut sink);
+    s.settings.lights = LightMode::Off;
+    s.step(&CursorState::default());
+    let bulbs = |sink: &RecordingSink| sink.sprites.iter().filter(|p| p.tex == art.bulb).count();
+
+    sink.sprites.clear();
+    art.draw(&mut sink, &s.festive, &s.view());
+    assert_eq!(bulbs(&sink), 0, "lights off and no status: nothing");
+
+    // A waiting session: a short amber strand in the middle of the menu bar
+    sink.sprites.clear();
+    s.status = StatusGlow::Waiting;
+    art.draw(&mut sink, &s.festive, &s.view());
+    let n = bulbs(&sink);
+    assert!(n > 4 && n <= (STATUS_STRAND / s.settings.light_spacing) as usize + 1, "{n} bulbs");
+    assert!(sink.sprites.iter().filter(|p| p.tex == art.bulb).all(|p| (p.x - 720.0).abs() <= STATUS_STRAND as f32 / 2.0 + 2.0));
+    let amber = sink.sprites.iter().find(|p| p.tex == art.bulb).unwrap().rgba;
+    assert!(amber[0] > amber[2], "amber, not blue: {amber:?}");
+
+    // Done: blinks for a few seconds, then goes away
+    s.status = StatusGlow::Done { since: s.time };
+    sink.sprites.clear();
+    art.draw(&mut sink, &s.festive, &s.view());
+    assert!(bulbs(&sink) > 0);
+    s.status = StatusGlow::Done { since: s.time - DONE_BLINK - 0.1 };
+    sink.sprites.clear();
+    art.draw(&mut sink, &s.festive, &s.view());
+    assert_eq!(bulbs(&sink), 0);
+
+    // With lights on, the full strand takes the status colour
+    s.settings.lights = LightMode::Multi;
+    s.status = StatusGlow::Waiting;
+    sink.sprites.clear();
+    art.draw(&mut sink, &s.festive, &s.view());
+    let colours: std::collections::HashSet<[u8; 4]> =
+        sink.sprites.iter().filter(|p| p.tex == art.bulb).map(|p| p.rgba).collect();
+    assert_eq!(colours.len(), 1, "every bulb shows the status colour");
 }

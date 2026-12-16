@@ -6,6 +6,7 @@
 
 pub mod hooks;
 pub mod permission;
+pub mod present;
 pub mod server;
 pub mod sessions;
 pub mod settings_file;

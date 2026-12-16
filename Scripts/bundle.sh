@@ -33,6 +33,7 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSUIElement</key><true/>
     <key>NSHighResolutionCapable</key><true/>
+    <key>NSAppleEventsUsageDescription</key><string>WinterIsComing brings forward the Ghostty terminal of a Claude Code session that needs you.</string>
     <key>NSHumanReadableCopyright</key><string>MIT License. Based on WINTER_IS_COMING by Shi Yike.</string>
 </dict>
 </plist>
