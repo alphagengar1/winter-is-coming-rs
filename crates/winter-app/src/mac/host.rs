@@ -58,6 +58,14 @@ impl Host for SystemHost {
         } else {
             self.reader.latest(out);
         }
+        // Late in a desktop slide the old desktop is mostly off screen, and at the end macOS snaps
+        // the overlay back before the app can redraw it, which flashed the old desktop's snow on
+        // the new one. So from then until just after the slide no windows are reported: their
+        // snow is kept out of sight (as for any window on another desktop) and comes back with it.
+        let far = LAST_FAR_SLIDE_MS.load(std::sync::atomic::Ordering::Relaxed);
+        if far != 0 && now_ms().saturating_sub(far) < 250 {
+            out.clear();
+        }
     }
 
     fn classify(&mut self, id: i64, elapsed: f64) -> VanishDecision {
@@ -208,7 +216,7 @@ fn read_windows(list: &mut WindowList, my_pid: i32) {
             let Some(d) = d.downcast_ref::<CFDictionary>() else { continue };
             if let Some(raw) = unsafe { read_raw(d) } {
                 if raw.pid == my_pid {
-                    if raw.layer == OVERLAY_LAYER {
+                    if raw.layer as isize == super::overlay::overlay_level() {
                         overlays.push(raw);
                     }
                 } else if raw.layer == 0 {
@@ -223,6 +231,9 @@ fn read_windows(list: &mut WindowList, my_pid: i32) {
         let shifts: Vec<(CGRect, f64)> = overlays.iter().filter_map(overlay_shift).collect();
         if shifts.iter().any(|(_, dx)| dx.abs() > 0.5) {
             LAST_SLIDE_MS.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
+        }
+        if shifts.iter().any(|(r, dx)| dx.abs() > r.size.width / 2.0) {
+            LAST_FAR_SLIDE_MS.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
         }
         for raw in &mut raws {
             let (cx, cy) = (raw.x + raw.width / 2.0, raw.y + raw.height / 2.0);
@@ -241,6 +252,9 @@ fn read_windows(list: &mut WindowList, my_pid: i32) {
 /// When a desktop slide was last seen (ms since the Unix epoch), from any window read
 static LAST_SLIDE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// When the overlay was last seen more than half a screen away (the old desktop mostly gone)
+static LAST_FAR_SLIDE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn now_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
@@ -250,9 +264,6 @@ fn slid_within(secs: f64) -> bool {
     let last = LAST_SLIDE_MS.load(std::sync::atomic::Ordering::Relaxed);
     last != 0 && (now_ms().saturating_sub(last) as f64) < secs * 1000.0
 }
-
-/// Window-server layer of the snow overlay (the floating window level)
-const OVERLAY_LAYER: i32 = 3;
 
 /// How far an overlay window has slid from the display it covers: (its display's frame, slide in x).
 /// None for windows of ours that are not a full-display overlay.
@@ -285,9 +296,7 @@ unsafe fn number<'a>(dict: &'a CFDictionary, key: &CFString) -> Option<&'a CFNum
 
 unsafe fn read_raw(d: &CFDictionary) -> Option<RawWindow> {
     let layer = number(d, kCGWindowLayer)?.as_i32()?;
-    if layer != 0 && layer != OVERLAY_LAYER {
-        return None;
-    }
+    // Other apps' windows at layer 0, and ours at any layer (the overlay)
     let pid = number(d, kCGWindowOwnerPID)?.as_i32()?;
     let id = number(d, kCGWindowNumber)?.as_i64()?;
     let bounds = get(d, kCGWindowBounds)?.downcast_ref::<CFDictionary>()?;

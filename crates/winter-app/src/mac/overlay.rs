@@ -19,6 +19,11 @@ use super::with_app;
 /// `NSFloatingWindowLevel`: above normal windows, below the Dock and the menu bar
 const FLOATING_LEVEL: isize = 3;
 
+/// The overlay's window level; WINTER_OVERLAY_LEVEL overrides it, for trying levels out
+pub fn overlay_level() -> isize {
+    std::env::var("WINTER_OVERLAY_LEVEL").ok().and_then(|v| v.parse().ok()).unwrap_or(FLOATING_LEVEL)
+}
+
 define_class!(
     /// Stops macOS from pushing the window below the menu bar
     #[unsafe(super(NSPanel))]
@@ -157,7 +162,7 @@ impl Overlay {
         window.setBackgroundColor(Some(&NSColor::clearColor()));
         window.setHasShadow(false);
         window.setIgnoresMouseEvents(true); // clicks pass straight through
-        window.setLevel(FLOATING_LEVEL);
+        window.setLevel(overlay_level());
         window.setCollectionBehavior(
             NSWindowCollectionBehavior::CanJoinAllSpaces
                 | NSWindowCollectionBehavior::Stationary
