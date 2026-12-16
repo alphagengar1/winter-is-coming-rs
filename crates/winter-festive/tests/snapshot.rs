@@ -155,7 +155,7 @@ fn snapshots() {
     let menu = 33.0;
     let strip = Rect::new(0.0, display.max_y() - menu - 60.0, 560.0, menu + 60.0);
     let corner = Rect::new(display.max_x() - 150.0, 0.0, 150.0, 120.0);
-    let shots: [(&str, StatusGlow, PetMood); 7] = [
+    let shots: [(&str, StatusGlow, PetMood); 8] = [
         ("1-normal", StatusGlow::None, PetMood::Idle),
         ("2-working", StatusGlow::Working, PetMood::Working),
         ("3-needs-ok", StatusGlow::Waiting, PetMood::Waiting),
@@ -163,6 +163,7 @@ fn snapshots() {
         ("5-done-flash", StatusGlow::Done { since: t - 0.8 }, PetMood::Done { since: t - 0.8 }),
         ("6-done-unread", StatusGlow::Unread, PetMood::Idle),
         ("7-error", StatusGlow::Error { since: t - 0.8 }, PetMood::Error { since: t - 0.8 }),
+        ("8-card-pops-up", StatusGlow::Unread, PetMood::Idle),
     ];
     for (name, status, pet) in shots {
         let v = DisplayView {
@@ -174,7 +175,7 @@ fn snapshots() {
             surfaces: &surfaces,
             wind: &wind,
             status,
-            alert_age: f64::INFINITY,
+            alert_age: if name.contains("pops-up") { 0.3 } else { f64::INFINITY },
             pet,
         };
         sink.sprites.clear();

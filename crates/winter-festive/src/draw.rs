@@ -150,11 +150,8 @@ impl StatusGlow {
             StatusGlow::None | StatusGlow::Working => None,
             StatusGlow::Waiting => Some(StatusBulb { color: AMBER, level: 0.75 + 0.25 * breath, glow: 0.6 + 0.4 * breath }),
             StatusGlow::Input => Some(StatusBulb { color: SKY, level: 0.75 + 0.25 * breath, glow: 0.6 + 0.4 * breath }),
-            StatusGlow::Unread => {
-                // Each bulb breathes a little out of step with its neighbours, so the strand shimmers
-                let b = 0.5 + 0.5 * (time * 1.6 - index as f64 * 0.35).sin();
-                Some(StatusBulb { color: HAPPY[index % HAPPY.len()], level: 0.7 + 0.3 * b, glow: 0.3 + 0.3 * b })
-            }
+            // Steady green and gold, bulb by bulb, until the card is read
+            StatusGlow::Unread => Some(StatusBulb { color: HAPPY[index % HAPPY.len()], level: 0.95, glow: 0.6 }),
             StatusGlow::Done { since } => {
                 let t = time - since;
                 if !(0.0..DONE_BLINK).contains(&t) {
@@ -163,7 +160,8 @@ impl StatusGlow {
                 // Happy green and gold, then a soft fade back
                 let fade = fade_out(t);
                 let color = HAPPY[index % HAPPY.len()];
-                Some(StatusBulb { color, level: (0.75 + 0.25 * level) * fade, glow: fade })
+                let _ = level;
+                Some(StatusBulb { color, level: fade, glow: fade })
             }
             StatusGlow::Error { since } => {
                 let t = time - since;
@@ -193,6 +191,8 @@ pub struct FestiveArt {
     pub sleigh: u16,
     pub hat: u16,
     pub bulb: u16,
+    /// The bulb drawn large, for Claude events
+    pub bulb_big: u16,
     pub light_glow: u16,
     pub solid: u16,
     pub frost: [u16; 3],
@@ -258,6 +258,7 @@ impl FestiveArt {
             sleigh: reg(sink, "festive.sleigh", art::sleigh()),
             hat: reg(sink, "festive.hat", art::hat()),
             bulb: reg(sink, "festive.bulb", art::bulb()),
+            bulb_big: reg(sink, "festive.bulb_big", art::bulb_big()),
             light_glow: reg(sink, "festive.lightglow", art::light_glow()),
             solid: reg(sink, "festive.solid", art::solid()),
             frost,
@@ -450,11 +451,10 @@ impl FestiveArt {
             // A card just popped up: every bulb flickers hard between the event's two colours
             let (col, level, halo) = match alert {
                 Some(_) => {
+                    // Neighbouring bulbs take the two colours, and they swap a few times a second
                     let pal = glow.alert_colors();
-                    let phase = (time * 7.0 + (i as f64 * 0.618).fract() * 0.9).fract();
-                    let on = phase < 0.62;
-                    let pick = ((time * 3.5) as usize + i) % 2;
-                    (pal[pick], if on { 1.0 } else { 0.2 }, Some(if on { 1.0 } else { 0.35 }))
+                    let pick = ((time * 4.0) as usize + i) % 2;
+                    (pal[pick], 1.0, Some(1.0))
                 }
                 None => (col, level, halo),
             };
@@ -491,7 +491,12 @@ impl FestiveArt {
                     let t = |c: f64| 0.15 + 0.85 * c;
                     let node = Affine::node(p.0, p.1, sway * 0.05, 1.0, 1.0);
                     let color = rgba(t(col[0]), t(col[1]), t(col[2]), (0.55 + 0.45 * level).min(1.0));
-                    put(sink, node.sprite(5.0, 7.5, (0.5, 0.95)), self.bulb, layer::FRONT, color);
+                    // During a Claude event the bulbs grow, so the strand is hard to miss
+                    if halo.is_some() {
+                        put(sink, node.sprite(9.0, 13.5, (0.5, 0.95)), self.bulb_big, layer::FRONT, color);
+                    } else {
+                        put(sink, node.sprite(5.0, 7.5, (0.5, 0.95)), self.bulb, layer::FRONT, color);
+                    }
                 }
             }
             prev = Some(p);
