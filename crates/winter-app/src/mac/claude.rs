@@ -28,9 +28,9 @@ use super::with_app;
 
 /// Port the hooks post to
 pub const PORT: u16 = 47823;
-const CARD_W: f64 = 400.0;
-const PERMISSION_H: f64 = 150.0;
-const SESSION_H: f64 = 130.0;
+const CARD_W: f64 = 340.0;
+const PERMISSION_H: f64 = 120.0;
+const SESSION_H: f64 = 104.0;
 const MARGIN: f64 = 12.0;
 const GAP: f64 = 8.0;
 const MAX_CARDS: usize = 4;
@@ -577,7 +577,7 @@ impl Claude {
                 | NSWindowCollectionBehavior::IgnoresCycle,
         );
 
-        // The first button (Allow) is filled with the event colour
+        // The first button (Allow) is filled with the event colour; the rest are plain
         let made: Vec<_> = buttons
             .iter()
             .enumerate()
@@ -586,8 +586,7 @@ impl Claude {
                 cardlook::button(label, CardAction::tag(id, *action), primary, &self.delegate, mtm)
             })
             .collect();
-        let open_primary = (!permission).then(|| kind.accent());
-        let open = cardlook::button("Open", CardAction::tag(id, CardAction::Open), open_primary, &self.delegate, mtm);
+        let open = cardlook::button("Open", CardAction::tag(id, CardAction::Open), None, &self.delegate, mtm);
         let view = cardlook::card_view(kind, text, CARD_W, h, if permission { 3 } else { 2 }, &made, &open, mtm);
 
         panel.setContentView(Some(&view));

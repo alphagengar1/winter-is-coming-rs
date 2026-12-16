@@ -53,7 +53,7 @@ pub enum SnowmanMood {
 /// Seconds the snowman celebrates or droops after a session ends
 pub const SNOWMAN_NEWS: f64 = 8.0;
 /// Drawn size of the snowman against its texture
-pub const SNOWMAN_SCALE: f64 = 1.35;
+pub const SNOWMAN_SCALE: f64 = 1.0;
 /// Distance of the snowman's centre from the right edge of the display (pt)
 pub const SNOWMAN_INSET: f64 = 56.0;
 
@@ -64,16 +64,16 @@ pub const SNOWMAN_INSET: f64 = 56.0;
 pub enum StatusGlow {
     #[default]
     None,
-    /// A session runs: a soft icy shimmer runs along the strand (only while the lights are on)
+    /// A session runs. The strand shows nothing for it (kept for later themes)
     Working,
-    /// A permission request waits: the bulbs pulse amber
+    /// A permission request waits: the bulbs breathe amber, slowly
     Waiting,
-    /// A session asks a question and waits for an answer: the bulbs breathe blue
+    /// A session asks a question and waits for an answer: the bulbs breathe blue, slowly
     Input,
-    /// A session finished at `since` (same clock as [`DisplayView::time`]): a happy wave of green
-    /// and gold sparkles runs along the strand, then fades
+    /// A session finished at `since` (same clock as [`DisplayView::time`]): the bulbs turn green
+    /// and gold for a moment, then fade back
     Done { since: f64 },
-    /// A session stopped on an error at `since`: the bulbs throb red, then fade
+    /// A session stopped on an error at `since`: the bulbs turn red for a moment, then fade back
     Error { since: f64 },
 }
 
@@ -86,16 +86,15 @@ fn twinkle(index: usize, time: f64) -> f64 {
     0.3 + 0.7 * n.clamp(0.0, 1.0)
 }
 
-/// Seconds the strand celebrates a finished session (or shows an error)
-pub const DONE_BLINK: f64 = 6.0;
+/// Seconds the strand shows a finished session (or an error) before it fades back
+pub const DONE_BLINK: f64 = 4.0;
 /// Width of the strand shown for status while the lights are off (pt)
 pub const STATUS_STRAND: f64 = 320.0;
 const AMBER: [f64; 3] = [1.0, 0.62, 0.1];
-const ICE: [f64; 3] = [0.7, 0.9, 1.0];
 const SKY: [f64; 3] = [0.25, 0.6, 1.0];
 const RED: [f64; 3] = [1.0, 0.16, 0.12];
-/// Happy colours for a finished session: green, gold, mint, gold
-const HAPPY: [[f64; 3]; 4] = [[0.2, 1.0, 0.35], [1.0, 0.82, 0.2], [0.45, 1.0, 0.75], [1.0, 0.9, 0.35]];
+/// Happy colours for a finished session: green and gold
+const HAPPY: [[f64; 3]; 2] = [[0.3, 0.9, 0.42], [1.0, 0.8, 0.3]];
 
 /// One bulb as the status shows it
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -119,38 +118,22 @@ impl StatusGlow {
 
     /// Bulb `index` of `count` at `time`. `base` is the bulb's own colour and `level` its own
     /// twinkle, used where the status only tints the strand. `None`: the bulb is not affected.
-    pub fn bulb(self, index: usize, count: usize, base: [f64; 3], level: f64, time: f64) -> Option<StatusBulb> {
-        let pos = index as f64 / count.max(1) as f64;
-        let pulse = |speed: f64| 0.5 + 0.5 * (time * speed).sin();
+    pub fn bulb(self, index: usize, _count: usize, _base: [f64; 3], level: f64, time: f64) -> Option<StatusBulb> {
+        // A slow, gentle breath (about 4 s a cycle); each bulb keeps a little of its own twinkle
+        let breath = 0.5 + 0.5 * (time * 1.6).sin();
         match self {
-            StatusGlow::None => None,
-            StatusGlow::Working => {
-                // A slow icy sheen runs along the strand over the bulbs' own colours
-                let d = (pos - (time * 0.25).fract()).rem_euclid(1.0);
-                let sheen = (1.0 - (d.min(1.0 - d) / 0.08)).max(0.0);
-                Some(StatusBulb { color: mix(base, ICE, sheen * 0.8), level: level.max(sheen), glow: 0.35 + 0.45 * sheen })
-            }
-            StatusGlow::Waiting => {
-                let p = pulse(2.4);
-                Some(StatusBulb { color: AMBER, level: 0.55 + 0.45 * p, glow: 0.45 + 0.5 * p })
-            }
-            StatusGlow::Input => {
-                let p = pulse(1.3);
-                Some(StatusBulb { color: SKY, level: 0.5 + 0.5 * p, glow: 0.4 + 0.5 * p })
-            }
+            StatusGlow::None | StatusGlow::Working => None,
+            StatusGlow::Waiting => Some(StatusBulb { color: AMBER, level: 0.6 + 0.3 * breath, glow: 0.3 + 0.15 * breath }),
+            StatusGlow::Input => Some(StatusBulb { color: SKY, level: 0.6 + 0.3 * breath, glow: 0.3 + 0.15 * breath }),
             StatusGlow::Done { since } => {
                 let t = time - since;
                 if !(0.0..DONE_BLINK).contains(&t) {
                     return None;
                 }
+                // Happy green and gold, then a soft fade back
                 let fade = fade_out(t);
-                // A bright wave crosses the strand twice a second; the bulbs between it sparkle
-                let d = (pos - (t * 0.6).fract()).rem_euclid(1.0);
-                let wave = (1.0 - (d.min(1.0 - d) / 0.12)).max(0.0);
-                let sparkle = twinkle(index * 7 + 3, time * 3.0);
-                let level = (0.45 + 0.25 * sparkle + 0.6 * wave).min(1.0) * fade;
-                let color = mix(HAPPY[index % HAPPY.len()], [1.0, 1.0, 0.95], wave * 0.4);
-                Some(StatusBulb { color, level, glow: (0.6 + 0.4 * wave) * fade })
+                let color = HAPPY[index % HAPPY.len()];
+                Some(StatusBulb { color, level: (0.65 + 0.3 * level) * fade, glow: 0.45 * fade })
             }
             StatusGlow::Error { since } => {
                 let t = time - since;
@@ -158,20 +141,15 @@ impl StatusGlow {
                     return None;
                 }
                 let fade = fade_out(t);
-                let p = pulse(4.0);
-                Some(StatusBulb { color: RED, level: (0.45 + 0.55 * p) * fade, glow: (0.4 + 0.6 * p) * fade })
+                Some(StatusBulb { color: RED, level: 0.8 * fade, glow: 0.35 * fade })
             }
         }
     }
 }
 
-/// 1 for most of the status time, falling to 0 over its last 1.5 s
+/// 1 for the first part of the status time, falling to 0 over its last 2 s
 fn fade_out(t: f64) -> f64 {
-    ((DONE_BLINK - t) / 1.5).clamp(0.0, 1.0)
-}
-
-fn mix(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
-    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
+    ((DONE_BLINK - t) / 2.0).clamp(0.0, 1.0)
 }
 
 /// Atlas slots of the festive artwork. Make once with [`FestiveArt::register`] and share across
@@ -415,7 +393,7 @@ impl FestiveArt {
             match pass {
                 0 => {
                     let (size, alpha) = match halo {
-                        Some(h) => (30.0 + 18.0 * h, (0.95 * h).min(0.9)),
+                        Some(h) => (30.0 + 6.0 * h, h.min(0.5)),
                         None => (30.0, (0.3 * level).min(0.6)),
                     };
                     let g = Sprite::new(p.0 as f32, (p.1 - 4.0) as f32, size as f32, size as f32, 0, 0).additive();
@@ -506,45 +484,42 @@ impl FestiveArt {
             .unwrap_or(d.min_y);
         let ground = ground.clamp(d.min_y, d.min_y + 120.0);
 
-        // Body motion: a hop when done, a lean when something went wrong, breathing otherwise
-        let (mut y, mut rot, mut sy) = (ground - 1.0, 0.0, 1.0 + 0.012 * (t * 1.6).sin() * a);
+        // Calm motion, in whole points so the pixel art stays crisp: a small hop when done, arms
+        // otherwise
+        let mut y = (ground - 1.0).round();
         let (arm_l, arm_r, bubble) = match mood {
-            SnowmanMood::Hidden | SnowmanMood::Idle => (-0.45, -0.45, None),
+            SnowmanMood::Hidden | SnowmanMood::Idle => (-0.35, -0.35, None),
             SnowmanMood::Working => {
-                let w = (t * 9.0).sin() * 0.35 * a;
-                (0.2 + w, 0.2 - w, Some(3))
+                let w = (t * 3.0).sin() * 0.25 * a;
+                (0.1 + w, 0.1 - w, Some(3))
             }
-            SnowmanMood::Waiting => {
-                rot = 0.04 * (t * 3.0).sin() * a;
-                (-0.4, 1.1 + 0.45 * (t * 8.0).sin() * a, Some(0))
-            }
+            SnowmanMood::Waiting => (-0.35, 0.8 + 0.3 * (t * 3.0).sin() * a, Some(0)),
             SnowmanMood::Done { since } => {
                 let k = t - since;
-                let hop = if k < 2.4 { (k * std::f64::consts::PI * 2.5).sin().abs() * 9.0 * a } else { 0.0 };
-                y += hop;
-                sy = if hop < 0.5 && k < 2.4 { 0.94 } else { 1.0 };
-                (1.15, 1.15, Some(1))
+                // Two small hops
+                if k < 1.6 {
+                    y += ((k * std::f64::consts::PI * 1.25).sin().abs() * 4.0 * a).round();
+                }
+                (0.9, 0.9, Some(1))
             }
-            SnowmanMood::Error { .. } => {
-                rot = -0.08;
-                sy = 0.97;
-                (-0.95, -0.95, Some(2))
-            }
+            SnowmanMood::Error { .. } => (-0.9, -0.9, Some(2)),
         };
+        let x = x.round();
         let s = SNOWMAN_SCALE;
-        let body = Affine::node(x, y, rot, s, s * sy);
+        let body = Affine::node(x, y, 0.0, s, s);
         let white = [255u8; 4];
         let front = layer::FRONT;
-        // Arms behind the body, from the shoulders of the middle ball
+        // Arms behind the body, from the shoulders of the bottom block
         let (aw, ah) = art::SNOWMAN_ARM;
-        let right = body.then(&Affine::node(6.5, 23.0, arm_r, 1.0, 1.0));
-        put(sink, right.sprite(aw, ah, (0.0, 0.4)), self.snowman_arm, front, white);
-        let left = body.then(&Affine::node(-6.5, 23.0, -arm_l, -1.0, 1.0));
-        put(sink, left.sprite(aw, ah, (0.0, 0.4)), self.snowman_arm, front, white);
+        let shoulder = 10.5 * art::PIX;
+        let side = 5.5 * art::PIX;
+        let right = body.then(&Affine::node(side, shoulder, arm_r, 1.0, 1.0));
+        put(sink, right.sprite(aw, ah, (0.0, 0.25)), self.snowman_arm, front, white);
+        let left = body.then(&Affine::node(-side, shoulder, -arm_l, -1.0, 1.0));
+        put(sink, left.sprite(aw, ah, (0.0, 0.25)), self.snowman_arm, front, white);
         put(sink, body.sprite(art::SNOWMAN.0, art::SNOWMAN.1, (0.5, 0.0)), self.snowman, front, white);
         if let Some(b) = bubble {
-            let pulse = if b == 0 { 1.0 + 0.08 * (t * 5.0).sin() } else { 1.0 };
-            let tip = Affine::node(x + 17.0 * s, y + 52.0 * s, 0.0, s * pulse, s * pulse);
+            let tip = Affine::node(x + 8.0 * art::PIX * s, y + 22.5 * art::PIX * s, 0.0, s, s);
             put(sink, tip.sprite(art::BUBBLE, art::BUBBLE, (0.5, 0.5)), self.bubbles[b], front, white);
         }
     }

@@ -206,7 +206,8 @@ fn drawing_registers_art_once_and_pushes_expected_sprites() {
     let art = FestiveArt::register(&mut sink);
     assert_eq!(sink.slots.len(), 18); // 12 festive textures + the Claude snowman, its arm and 4 bubbles
     let atlas_bytes: u32 = sink.slots.iter().map(|(_, w, h)| w * h * 4).sum();
-    assert!(atlas_bytes < 320_000, "festive art uses {atlas_bytes} bytes");
+    // The pixel-art snowman is drawn at 6 texels per art pixel so it stays crisp (about 52 KB)
+    assert!(atlas_bytes < 360_000, "festive art uses {atlas_bytes} bytes");
 
     // Nothing on: nothing drawn
     art.draw(&mut sink, &s.festive, &s.view());
@@ -338,14 +339,12 @@ fn each_status_has_its_own_colour() {
     assert!(!error.is_empty() && error.iter().all(|c| c[0] > 2 * c[1] && c[0] > 2 * c[2]), "red: {error:?}");
     assert!(bulbs(&s, StatusGlow::Error { since: t - DONE_BLINK - 0.1 }).is_empty());
 
-    // Working only tints the strand when the lights are already on
+    // Working shows nothing on its own
     assert!(bulbs(&s, StatusGlow::Working).is_empty());
-    s.settings.lights = LightMode::Multi;
-    assert!(!bulbs(&s, StatusGlow::Working).is_empty());
 }
 
 #[test]
-fn status_halo_is_bigger_than_a_plain_twinkle() {
+fn status_halo_is_a_little_bigger_than_a_plain_twinkle() {
     let mut s = Sim::new();
     let mut sink = RecordingSink::default();
     let art = FestiveArt::register(&mut sink);
@@ -359,7 +358,8 @@ fn status_halo_is_bigger_than_a_plain_twinkle() {
         sink.sprites.iter().filter(|p| p.tex == art.light_glow).map(|p| p.w).fold(0.0f32, f32::max)
     };
     let plain = biggest(StatusGlow::None);
-    assert!(biggest(StatusGlow::Done { since: s.time - 0.5 }) > plain + 8.0);
+    let done = biggest(StatusGlow::Done { since: s.time - 0.5 });
+    assert!(done > plain && done < plain + 6.0, "a calm halo: {plain} → {done}");
     assert!(biggest(StatusGlow::Waiting) > plain);
 }
 

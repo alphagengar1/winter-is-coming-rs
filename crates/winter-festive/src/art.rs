@@ -153,56 +153,79 @@ pub fn hat() -> Canvas {
     c
 }
 
+/// Side of one pixel of the Claude snowman, its arms and its bubbles (pt). The art is flat pixel
+/// art; drawn at 1x so each art pixel lands on whole screen pixels and stays crisp.
+pub const PIX: f64 = 3.0;
 /// Size of the Claude snowman texture (pt): the bottom centre sits on the snow
-pub const SNOWMAN: (f64, f64) = (30.0, 48.0);
+pub const SNOWMAN: (f64, f64) = (15.0 * PIX, 24.0 * PIX);
 /// Size of one snowman arm texture (pt), drawn from its shoulder end at the left
-pub const SNOWMAN_ARM: (f64, f64) = (14.0, 5.0);
+pub const SNOWMAN_ARM: (f64, f64) = (4.0 * PIX, 2.0 * PIX);
 /// Side of a snowman speech bubble (pt)
-pub const BUBBLE: f64 = 16.0;
+pub const BUBBLE: f64 = 7.0 * PIX;
 
-const COAL: Rgba = Rgba::rgb(0.12, 0.12, 0.14);
-const CARROT: Rgba = Rgba::rgb(0.96, 0.52, 0.14);
+/// Warm palette in the spirit of Claude's own colours: clay orange, warm cream and a warm ink.
+/// Original art; no shapes are taken from any Anthropic logo or mascot.
+const CLAY: Rgba = Rgba::rgb(0.85, 0.47, 0.34);
+const CLAY_DARK: Rgba = Rgba::rgb(0.70, 0.36, 0.25);
+const SNOW_CREAM: Rgba = Rgba::rgb(0.98, 0.96, 0.92);
+const SNOW_CREAM_SHADE: Rgba = Rgba::rgb(0.88, 0.85, 0.80);
+const INK: Rgba = Rgba::rgb(0.20, 0.18, 0.16);
+const SAGE: Rgba = Rgba::rgb(0.47, 0.66, 0.42);
+const BRICK: Rgba = Rgba::rgb(0.80, 0.30, 0.26);
 
-/// The snowman that shows Claude Code session status (30 x 48 pt), facing the viewer: three snowballs,
-/// coal eyes and buttons, a carrot nose, a red scarf and a black top hat. Arms are separate textures.
+/// Paint a pixel grid: `rows[0]` is the top row; each char picks a colour from `palette`, '.' is
+/// empty
+fn pixels(c: &mut Canvas, rows: &[&str], palette: &[(char, Rgba)]) {
+    let h = rows.len();
+    for (r, row) in rows.iter().enumerate() {
+        for (col, ch) in row.chars().enumerate() {
+            if let Some((_, color)) = palette.iter().find(|(k, _)| *k == ch) {
+                let y = (h - 1 - r) as f64 * PIX;
+                c.fill(&RoundRect { x: col as f64 * PIX, y, w: PIX, h: PIX, r: 0.0 }, *color);
+            }
+        }
+    }
+}
+
+/// The snowman that shows Claude Code session status, as flat pixel art: two chunky snow blocks,
+/// a clay-orange beanie and scarf, two ink eyes. Arms are separate textures.
 pub fn snowman() -> Canvas {
-    let (w, _) = SNOWMAN;
     let mut c = canvas(SNOWMAN.0, SNOWMAN.1);
-    let cx = w / 2.0;
-    for (y, r) in [(9.0, 9.5), (22.5, 7.6), (33.5, 6.2)] {
-        c.ellipse(cx - 0.6, y - 0.6, r, r * 0.95, SNOW_SHADE); // cool shade under each ball
-        c.ellipse(cx + 0.3, y + 0.4, r - 0.7, r * 0.95 - 0.7, WHITE);
-    }
-    c.ellipse(cx, 0.9, 9.0, 1.2, Rgba(0.70, 0.78, 0.90, 0.6)); // where it meets the snow
-    // Face
-    c.ellipse(cx - 2.4, 35.0, 0.95, 1.05, COAL);
-    c.ellipse(cx + 2.4, 35.0, 0.95, 1.05, COAL);
-    let mut nose = Path::new();
-    nose.move_to(cx - 0.2, 33.6).line_to(cx + 6.0, 32.4).line_to(cx - 0.2, 32.3);
-    c.fill(&nose, CARROT);
-    for (dx, dy) in [(-2.6, 30.6), (-1.0, 29.9), (1.0, 29.9), (2.6, 30.6)] {
-        c.ellipse(cx + dx, dy, 0.45, 0.45, COAL);
-    }
-    // Buttons
-    for y in [24.5, 21.0, 17.5] {
-        c.ellipse(cx, y, 0.85, 0.85, COAL);
-    }
-    // Scarf with a hanging end
-    c.fill(&RoundRect { x: cx - 6.8, y: 27.0, w: 13.6, h: 2.6, r: 1.3 }, RED);
-    c.fill(&RoundRect { x: cx + 2.2, y: 20.8, w: 2.6, h: 7.0, r: 1.2 }, DARK_RED);
-    // Top hat
-    c.fill(&RoundRect { x: cx - 7.0, y: 38.6, w: 14.0, h: 1.8, r: 0.9 }, COAL);
-    c.fill(&RoundRect { x: cx - 4.6, y: 39.8, w: 9.2, h: 7.6, r: 1.0 }, COAL);
-    c.fill(&RoundRect { x: cx - 4.6, y: 41.0, w: 9.2, h: 1.5, r: 0.0 }, RED);
+    #[rustfmt::skip]
+    let rows = [
+        "......ooo......",
+        ".....ccccc.....",
+        "....ccccccc....",
+        "...ccccccccc...",
+        "...ddddddddd...",
+        "...wwwwwwwww...",
+        "...wwwwwwwww...",
+        "...wwkwwwkww...",
+        "...wwkwwwkww...",
+        "...wwwwwwwww...",
+        "...swwwwwwww...",
+        "..ccccccccccc..",
+        "..cccccccdccc..",
+        ".wwwwwwwwccwww.",
+        ".wwwwwwwwccwww.",
+        ".wwwwwwwwwwwww.",
+        ".swwwwwwwwwwww.",
+        ".swwwwwwwwwwww.",
+        ".swwwwwwwwwwww.",
+        ".swwwwwwwwwwww.",
+        ".sswwwwwwwwwww.",
+        "..sswwwwwwwww..",
+        "...sssssssss...",
+        "...............",
+    ];
+    pixels(&mut c, &rows, &[('w', SNOW_CREAM), ('s', SNOW_CREAM_SHADE), ('c', CLAY), ('d', CLAY_DARK), ('k', INK), ('o', SNOW_CREAM)]);
     c
 }
 
-/// A twig arm (14 x 5 pt), shoulder at the left middle
+/// A short ink arm (4 x 2 pixels), shoulder at the left middle, with a raised finger
 pub fn snowman_arm() -> Canvas {
     let mut c = canvas(SNOWMAN_ARM.0, SNOWMAN_ARM.1);
-    c.line(&[(0.5, 2.0), (13.2, 2.6)], DARK_BROWN, 1.3);
-    c.line(&[(9.0, 2.4), (11.6, 4.5)], DARK_BROWN, 0.9);
-    c.line(&[(10.5, 2.5), (13.0, 1.0)], DARK_BROWN, 0.8);
+    pixels(&mut c, &["...k", "kkkk"], &[('k', INK)]);
     c
 }
 
@@ -219,30 +242,28 @@ pub enum BubbleMark {
     Busy,
 }
 
-/// A round bubble (16 x 16 pt) with a mark, in its own colours (not tinted)
+/// A small square pixel bubble (7 x 7 pixels) with a mark, in its own colours (not tinted)
 pub fn bubble(mark: BubbleMark) -> Canvas {
-    let s = BUBBLE;
-    let mut c = canvas(s, s);
-    let (fill, ink) = match mark {
-        BubbleMark::Alert => (Rgba::rgb(1.0, 0.66, 0.12), WHITE),
-        BubbleMark::Done => (Rgba::rgb(0.22, 0.70, 0.38), WHITE),
-        BubbleMark::Error => (Rgba::rgb(0.86, 0.20, 0.20), WHITE),
-        BubbleMark::Busy => (Rgba::rgb(0.94, 0.96, 1.0), Rgba::rgb(0.45, 0.52, 0.62)),
+    let mut c = canvas(BUBBLE, BUBBLE);
+    let fill = match mark {
+        BubbleMark::Alert => CLAY,
+        BubbleMark::Done => SAGE,
+        BubbleMark::Error => BRICK,
+        BubbleMark::Busy => SNOW_CREAM,
     };
-    c.ellipse(s / 2.0, s / 2.0, s / 2.0 - 0.4, s / 2.0 - 0.4, Rgba(0.0, 0.0, 0.0, 0.18));
-    c.ellipse(s / 2.0, s / 2.0 + 0.3, s / 2.0 - 0.9, s / 2.0 - 0.9, fill);
-    match mark {
-        BubbleMark::Alert | BubbleMark::Error => {
-            c.fill(&RoundRect { x: s / 2.0 - 1.1, y: 6.6, w: 2.2, h: 6.0, r: 1.1 }, ink);
-            c.ellipse(s / 2.0, 4.4, 1.25, 1.25, ink);
-        }
-        BubbleMark::Done => c.line(&[(4.4, 8.4), (7.0, 5.6), (11.8, 11.0)], ink, 2.0),
-        BubbleMark::Busy => {
-            for x in [4.8, 8.0, 11.2] {
-                c.ellipse(x, 8.2, 1.25, 1.25, ink);
-            }
-        }
-    }
+    #[rustfmt::skip]
+    let rows: [&str; 7] = match mark {
+        BubbleMark::Alert | BubbleMark::Error => [
+            ".bbbbb.", "bbbmbbb", "bbbmbbb", "bbbmbbb", "bbbbbbb", "bbbmbbb", ".bbbbb.",
+        ],
+        BubbleMark::Done => [
+            ".bbbbb.", "bbbbbbb", "bbbbbmb", "bbbbmbb", "bmbmbbb", "bbmbbbb", ".bbbbb.",
+        ],
+        BubbleMark::Busy => [
+            ".bbbbb.", "bbbbbbb", "bbbbbbb", "bkbkbkb", "bbbbbbb", "bbbbbbb", ".bbbbb.",
+        ],
+    };
+    pixels(&mut c, &rows, &[('b', fill), ('m', SNOW_CREAM), ('k', INK)]);
     c
 }
 

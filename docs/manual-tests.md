@@ -233,14 +233,13 @@ Run these first: they check what the Linux tests cannot.
 - [ ] Answer a request in Ghostty while the card is up: the card closes within a second.
 - [ ] In the Claude desktop app's Code tab, trigger a permission request. The card title ends with "Claude app". Allow on the card: the app's own prompt goes away and the tool runs.
 - [ ] Control-Shift-Y allows and Control-Shift-N denies the newest card, from any app. With no card on screen, the keys reach the front app as usual.
-- [ ] When a session finishes: a "Done" card with Claude's first line, a short sound, and a green and gold wave of light runs along the lights under the menu bar for six seconds, then fades (also with Christmas Lights off). The card stays until Dismiss or Open, or until you type in that session again.
-- [ ] While a permission request waits, the lights pulse amber with a bigger glow, and a number shows beside the ❄︎. While a question waits, they pulse blue. After an error, they throb red for six seconds.
-- [ ] While a session works and Christmas Lights are on, a soft icy sheen runs along the lights. With the lights off, nothing shows.
-- [ ] The cards look wintry: a dark night-sky card with a small strand of glowing bulbs along the top in the event colour (amber, blue, green and gold, or red), the snowman with a bubble on the left, snow specks and a snow drift along the bottom, and rounded frosted buttons. Allow is filled amber; on a done card, Open is filled green. Text is easy to read.
+- [ ] When a session finishes: a small "Done" card with Claude's first line, a short sound, and the lights under the menu bar turn green and gold for a moment, then fade back over a few seconds (also with Christmas Lights off). The card stays until Dismiss or Open, or until you type in that session again.
+- [ ] While a permission request waits, the lights breathe amber slowly, and a number shows beside the ❄︎. While a question waits, they breathe blue. After an error, they turn red for a moment, then fade.
+- [ ] The cards are small and calm: a dark card, a coloured dot with "Needs your OK", "Waiting for you", "Done" or "Stopped on an error", the title, the text, and plain rounded buttons. Nothing on the card moves. Allow is the only filled button.
 - [ ] Open on a Ghostty card: the right Ghostty tab comes forward (macOS asks once for Automation permission). With two tabs in different folders, the right one wins.
 - [ ] Open on a Claude-app card: the Claude app comes forward.
 - [ ] ❄︎ menu → Claude Sessions lists each session with its state; clicking one opens it.
 - [ ] Pause Snow, then trigger a request: the card still appears.
 - [ ] Quit WinterIsComing while Claude Code runs: Claude Code shows its normal prompts and no errors block it.
 - [ ] Disconnect Claude Code: the app's hook entries are gone from `settings.json`, other entries unchanged.
-- [ ] With Claude Code connected, a small snowman stands on the snow in the bottom-right corner of the main display. It breathes while idle, moves its arms with a "…" bubble while Claude works, waves with an amber "!" while a request or question waits, hops with a green tick when a session is done, and droops with a red "!" after an error. Preferences → Claude → the snowman toggle hides it.
+- [ ] With Claude Code connected, a small pixel-art snowman (cream body, clay-orange beanie and scarf, two dark eyes) stands on the snow in the bottom-right corner of the main display. It looks crisp, not blurry. Its arms move gently while Claude works (a "..." bubble), one arm waves with an orange "!" while a request or question waits, it hops twice with a green tick when a session is done, and its arms drop with a red "!" after an error. Preferences → Claude → the snowman toggle hides it.
