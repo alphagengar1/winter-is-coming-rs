@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use objc2::rc::Retained;
-use objc2::{MainThreadMarker, MainThreadOnly};
+use objc2::{define_class, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
     NSBackingStoreType, NSColor, NSEvent, NSPanel, NSScreen, NSSound, NSStatusWindowLevel, NSWindowCollectionBehavior,
     NSWindowStyleMask,
@@ -30,7 +30,9 @@ use super::with_app;
 pub const PORT: u16 = 47823;
 const CARD_W: f64 = 340.0;
 const PERMISSION_H: f64 = 120.0;
-const SESSION_H: f64 = 104.0;
+const SESSION_H: f64 = 116.0;
+/// A session card with a line of context
+const SESSION_CONTEXT_H: f64 = 132.0;
 const MARGIN: f64 = 12.0;
 const GAP: f64 = 8.0;
 const MAX_CARDS: usize = 4;
@@ -65,11 +67,28 @@ impl CardAction {
     }
 }
 
+define_class!(
+    /// A card window. It can take keys when you click its reply box (borderless panels cannot by
+    /// default), without making this app the active app.
+    #[unsafe(super(NSPanel))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "WinterCardPanel"]
+    pub struct CardPanel;
+
+    impl CardPanel {
+        #[unsafe(method(canBecomeKeyWindow))]
+        fn can_become_key(&self) -> bool {
+            true
+        }
+    }
+);
+
 struct Card {
     id: u64,
     session: String,
+    kind: CardKind,
     permission: bool,
-    panel: Retained<NSPanel>,
+    panel: Retained<CardPanel>,
     height: f64,
 }
 
@@ -298,9 +317,16 @@ impl Claude {
         let now = self.now();
         match m {
             ServerMsg::Event(ev, host) => {
-                let back_at_work = matches!(ev.hook_event_name.as_str(), "UserPromptSubmit" | "SessionStart");
+                let back_at_work = matches!(ev.hook_event_name.as_str(), "UserPromptSubmit" | "SessionStart" | "PostToolUse");
                 let id = ev.session_id.clone();
-                match self.sessions.apply(&ev, host, now) {
+                let change = self.sessions.apply(&ev, host, now);
+                // The chat's name, read when a card may show it (not on every tool call)
+                if ev.hook_event_name != "PostToolUse" {
+                    if let Some(t) = winter_claude::summary::chat_title(&ev.transcript_path) {
+                        self.sessions.set_title(&id, t);
+                    }
+                }
+                match change {
                     Some(Change::Done(id)) | Some(Change::Error(id)) => {
                         let failed = self.sessions.get(&id).is_some_and(|s| s.state() == winter_claude::SessionState::Error);
                         if failed {
@@ -367,7 +393,8 @@ impl Claude {
         if s.needs_permission > 0 {
             return StatusGlow::Waiting;
         }
-        if s.waiting_input > 0 {
+        // Claude ended on a question and its card is still up
+        if s.waiting_input > 0 || self.cards.iter().any(|c| c.kind == CardKind::Question) {
             return StatusGlow::Input;
         }
         let recent = |t: Option<Instant>| t.map(|t| t.elapsed().as_secs_f64()).filter(|e| *e < DONE_BLINK);
@@ -377,6 +404,10 @@ impl Claude {
             (Some(d), _) => return StatusGlow::Done { since: model_time - d },
             (None, Some(e)) => return StatusGlow::Error { since: model_time - e },
             _ => {}
+        }
+        // After the flash, a done card that is still up keeps the strand gently green and gold
+        if self.cards.iter().any(|c| c.kind == CardKind::Done) {
+            return StatusGlow::Unread;
         }
         if s.working > 0 {
             StatusGlow::Working
@@ -443,6 +474,28 @@ impl Claude {
         self.update_hot_keys();
     }
 
+    /// Return in a card's reply box: send `text` to the card's session as the next prompt, then close
+    /// the card. Ghostty and tmux get it typed in; elsewhere it goes on the clipboard and the
+    /// session opens, ready to paste.
+    pub fn reply(&mut self, card: u64, text: &str) {
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let Some(session) = self.cards.iter().find(|c| c.id == card).map(|c| c.session.clone()) else { return };
+        let Some(s) = self.sessions.get(&session) else { return };
+        let cwd = s.cwd.clone();
+        match &s.host {
+            Host::Ghostty => reply_ghostty(cwd, text),
+            Host::Terminal(t) if t == "tmux" => reply_tmux(cwd, text),
+            _ => {
+                copy_to_clipboard(&text);
+                self.jump(&session);
+            }
+        }
+        self.close_card(card);
+    }
+
     /// Control-Shift-Y / N: answer the newest permission card
     pub fn hot_key(&mut self, key: u32) {
         let Some(id) = self.cards.iter().rev().find(|c| c.permission).map(|c| c.id) else { return };
@@ -483,7 +536,8 @@ impl Claude {
     }
 
     fn show_permission_card(&mut self, p: &PendingRequest) {
-        let text = present::permission_card(p);
+        let name = self.sessions.get(&p.session_id).map(|s| s.name().to_string());
+        let text = present::permission_card(p, name.as_deref().unwrap_or_else(|| winter_claude::sessions::folder_name(&p.cwd)));
         let mut buttons = vec![("Allow", CardAction::Allow)];
         if p.suggestion.is_some() {
             buttons.push(("Always Allow", CardAction::AlwaysAllow));
@@ -508,9 +562,10 @@ impl Claude {
             SessionState::WaitingInput => CardKind::Question,
             _ => CardKind::Done,
         };
+        let kind = if kind == CardKind::Done && s.asks { CardKind::Question } else { kind };
         let id = self.next_card;
         self.next_card += 1;
-        self.add_card(id, session, kind, &text, &[("Dismiss", CardAction::Dismiss)]);
+        self.add_card(id, session, kind, &text, &[]);
     }
 
     /// Close the cards of `session`: its done and waiting cards, and with `all` its permission cards too
@@ -551,16 +606,22 @@ impl Claude {
     fn add_card(&mut self, id: u64, session: &str, kind: CardKind, text: &CardText, buttons: &[(&str, CardAction)]) {
         let mtm = self.mtm;
         let permission = kind == CardKind::Permission;
-        let h = if permission { PERMISSION_H } else { SESSION_H };
+        let h = if permission {
+            PERMISSION_H
+        } else if text.context.is_empty() {
+            SESSION_H
+        } else {
+            SESSION_CONTEXT_H
+        };
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(CARD_W, h));
-        let panel = {
-            NSPanel::initWithContentRect_styleMask_backing_defer(
-                NSPanel::alloc(mtm),
-                frame,
-                NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
-                NSBackingStoreType::Buffered,
-                false,
-            )
+        let panel: Retained<CardPanel> = unsafe {
+            objc2::msg_send![
+                CardPanel::alloc(mtm),
+                initWithContentRect: frame,
+                styleMask: NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
+                backing: NSBackingStoreType::Buffered,
+                defer: false
+            ]
         };
         unsafe { panel.setReleasedWhenClosed(false) };
         panel.setHidesOnDeactivate(false);
@@ -587,10 +648,15 @@ impl Claude {
             })
             .collect();
         let open = cardlook::button("Open", CardAction::tag(id, CardAction::Open), None, &self.delegate, mtm);
-        let view = cardlook::card_view(kind, text, CARD_W, h, if permission { 3 } else { 2 }, &made, &open, mtm);
+        // Session cards: a reply box instead of buttons, and a small ✕ to dismiss
+        let host = self.sessions.get(session).map(|s| s.host.clone()).unwrap_or_default();
+        let reply = (!permission).then(|| cardlook::reply_field(id as isize, reply_placeholder(&host), &self.delegate, mtm));
+        let close = (!permission).then(|| cardlook::close_button(CardAction::tag(id, CardAction::Dismiss), &self.delegate, mtm));
+        let view =
+            cardlook::card_view(kind, text, CARD_W, h, if permission { 3 } else { 2 }, &made, &open, reply.as_ref(), close.as_ref(), mtm);
 
         panel.setContentView(Some(&view));
-        self.cards.push(Card { id, session: session.to_string(), permission, panel, height: h });
+        self.cards.push(Card { id, session: session.to_string(), kind, permission, panel, height: h });
         self.layout();
     }
 
@@ -625,6 +691,88 @@ impl Claude {
     }
 }
 
+fn reply_placeholder(host: &Host) -> &'static str {
+    match host {
+        Host::Ghostty => "Reply to Claude…",
+        Host::Terminal(t) if t == "tmux" => "Reply to Claude…",
+        _ => "Reply (copied, then the chat opens)…",
+    }
+}
+
+fn copy_to_clipboard(text: &str) {
+    let pb = objc2_app_kit::NSPasteboard::generalPasteboard();
+    pb.clearContents();
+    unsafe { pb.setString_forType(&NSString::from_str(text), objc2_app_kit::NSPasteboardTypeString) };
+}
+
+/// Type `text` into the session's Ghostty terminal and press Return. If no terminal is in that
+/// folder, put it on the clipboard and bring Ghostty forward instead.
+fn reply_ghostty(cwd: String, text: String) {
+    let _ = std::thread::Builder::new().stack_size(64 * 1024).spawn(move || {
+        let script = present::ghostty_reply_script(&cwd, &text);
+        let ok = Command::new("/usr/bin/osascript")
+            .arg("-e")
+            .arg(script)
+            .output()
+            .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "ok");
+        if !ok {
+            pbcopy(&text);
+            let _ = Command::new("/usr/bin/open").arg("-b").arg(GHOSTTY_BUNDLE).status();
+        }
+    });
+}
+
+/// Type `text` into the tmux pane of the session and press Return (clipboard if none is found)
+fn reply_tmux(cwd: String, text: String) {
+    let _ = std::thread::Builder::new().stack_size(64 * 1024).spawn(move || {
+        let sent = tmux_pane(&cwd).is_some_and(|(tmux, pane)| {
+            let one = text.replace('\n', " ");
+            let run = |args: &[&str]| Command::new(&tmux).args(args).status().is_ok_and(|s| s.success());
+            run(&["send-keys", "-t", &pane, "-l", &one]) && run(&["send-keys", "-t", &pane, "Enter"])
+        });
+        if !sent {
+            pbcopy(&text);
+        }
+    });
+}
+
+fn pbcopy(text: &str) {
+    use std::io::Write;
+    if let Ok(mut c) = Command::new("/usr/bin/pbcopy").stdin(std::process::Stdio::piped()).spawn() {
+        if let Some(mut i) = c.stdin.take() {
+            let _ = i.write_all(text.as_bytes());
+        }
+        let _ = c.wait();
+    }
+}
+
+fn tmux_path() -> Option<&'static str> {
+    ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"].into_iter().find(|p| std::path::Path::new(p).exists())
+}
+
+/// The tmux pane running in folder `cwd`, preferring one running Claude Code: (tmux path, pane id)
+fn tmux_pane(cwd: &str) -> Option<(String, String)> {
+    // tmux reports real paths (/private/tmp, not /tmp): compare both sides resolved
+    let real = |p: &str| std::fs::canonicalize(p).map(|r| r.to_string_lossy().into_owned()).unwrap_or_else(|_| p.trim_end_matches('/').to_string());
+    let cwd = real(cwd);
+    let tmux = tmux_path()?;
+    let out = Command::new(tmux).args(["list-panes", "-a", "-F", "#{pane_id}\t#{pane_current_path}\t#{pane_current_command}"]).output().ok()?;
+    let panes = String::from_utf8_lossy(&out.stdout).into_owned();
+    let mut pick: Option<(String, bool)> = None;
+    for line in panes.lines() {
+        let mut f = line.split('\t');
+        let (Some(id), Some(path), cmd) = (f.next(), f.next(), f.next().unwrap_or("")) else { continue };
+        if real(path) != cwd {
+            continue;
+        }
+        let claude = cmd.contains("claude") || cmd == "node";
+        if pick.as_ref().is_none_or(|(_, c)| claude && !c) {
+            pick = Some((id.to_string(), claude));
+        }
+    }
+    pick.map(|(p, _)| (tmux.to_string(), p))
+}
+
 fn open_bundle(bundle: &str) {
     let bundle = bundle.to_string();
     // On a small thread: `open` and yabai each take a moment, and the app must not wait for them
@@ -637,33 +785,14 @@ fn open_bundle(bundle: &str) {
 /// A session inside tmux: switch the attached tmux client to the pane running in the session's
 /// folder (preferring one running Claude Code), then bring forward the terminal that shows it.
 fn jump_tmux(cwd: &str) {
-    // tmux reports real paths (/private/tmp, not /tmp): compare both sides resolved
-    let real = |p: &str| std::fs::canonicalize(p).map(|r| r.to_string_lossy().into_owned()).unwrap_or_else(|_| p.trim_end_matches('/').to_string());
-    let cwd = real(cwd);
+    let cwd = cwd.to_string();
     let _ = std::thread::Builder::new().stack_size(64 * 1024).spawn(move || {
-        let Some(tmux) = ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"]
-            .into_iter()
-            .find(|p| std::path::Path::new(p).exists())
-        else {
-            return;
-        };
+        let Some(tmux) = tmux_path() else { return };
         let run = |args: &[&str]| -> Option<String> {
             let out = Command::new(tmux).args(args).output().ok()?;
             out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
         };
-        let panes = run(&["list-panes", "-a", "-F", "#{pane_id}\t#{pane_current_path}\t#{pane_current_command}"]).unwrap_or_default();
-        let mut pick: Option<(String, bool)> = None;
-        for line in panes.lines() {
-            let mut f = line.split('\t');
-            let (Some(id), Some(path), cmd) = (f.next(), f.next(), f.next().unwrap_or("")) else { continue };
-            if real(path) != cwd {
-                continue;
-            }
-            let claude = cmd.contains("claude") || cmd == "node";
-            if pick.as_ref().map_or(true, |(_, c)| claude && !c) {
-                pick = Some((id.to_string(), claude));
-            }
-        }
+        let pick = tmux_pane(&cwd).map(|(_, p)| (p, true));
         let clients = run(&["list-clients", "-F", "#{client_name}\t#{client_termname}"]).unwrap_or_default();
         let client = clients.lines().next().map(|l| {
             let mut f = l.split('\t');
@@ -746,6 +875,72 @@ fn run_detached(cmd: &mut Command) -> bool {
         }
         Err(_) => false,
     }
+}
+
+/// Renders sample cards (on a dark backdrop, since the frosted glass shows the screen behind it) to
+/// `<prefix>-<name>.png`
+pub fn snapshot_cards(mtm: MainThreadMarker, prefix: &str) -> i32 {
+    use objc2_app_kit::{NSAppearance, NSAppearanceNameDarkAqua, NSBitmapImageFileType, NSView};
+    use objc2_foundation::NSDictionary;
+    let delegate = Delegate::new(mtm, Default::default());
+    let text = |title: &str, body: &str, context: &str| CardText { title: title.into(), body: body.into(), context: context.into() };
+    let samples: [(&str, CardKind, CardText, Host); 4] = [
+        (
+            "question",
+            CardKind::Question,
+            text("Fix Safari export button", "Want me to also add a test for the Safari path?", "Fixed the export button so it works in Safari."),
+            Host::Ghostty,
+        ),
+        ("done", CardKind::Done, text("Gym routine rebuild plan", "Rebuilt the plan as four days a week.", "Each day now has a warm-up and three main lifts."), Host::ClaudeApp),
+        ("permission", CardKind::Permission, text("winter-is-coming-rs", "Claude wants to run:\ncargo test --workspace --release", ""), Host::Ghostty),
+        ("error", CardKind::Error, text("BFR OTA past chats", "API Error: overloaded, please try again.", ""), Host::Ghostty),
+    ];
+    let mut ok = 0;
+    for (name, kind, t, host) in samples {
+        let permission = kind == CardKind::Permission;
+        let h = if permission { PERMISSION_H } else if t.context.is_empty() { SESSION_H } else { SESSION_CONTEXT_H };
+        let made: Vec<_> = if permission {
+            [("Allow", CardAction::Allow), ("Deny", CardAction::Deny), ("Answer in Terminal", CardAction::InTerminal)]
+                .iter()
+                .enumerate()
+                .map(|(i, (l, a))| cardlook::button(l, CardAction::tag(1, *a), (i == 0).then(|| kind.accent()), &delegate, mtm))
+                .collect()
+        } else {
+            vec![]
+        };
+        let open = cardlook::button("Open", CardAction::tag(1, CardAction::Open), None, &delegate, mtm);
+        let reply = (!permission).then(|| cardlook::reply_field(1, reply_placeholder(&host), &delegate, mtm));
+        let close = (!permission).then(|| cardlook::close_button(CardAction::tag(1, CardAction::Dismiss), &delegate, mtm));
+        let card = cardlook::card_view(kind, &t, CARD_W, h, if permission { 3 } else { 2 }, &made, &open, reply.as_ref(), close.as_ref(), mtm);
+        let pad = 16.0;
+        let root = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(CARD_W + 2.0 * pad, h + 2.0 * pad)));
+        root.setWantsLayer(true);
+        if let Some(l) = root.layer() {
+            l.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(0.1, 0.12, 0.17, 1.0).CGColor()));
+        }
+        {
+            use objc2_app_kit::NSAppearanceCustomization;
+            unsafe { root.setAppearance(NSAppearance::appearanceNamed(NSAppearanceNameDarkAqua).as_deref()) };
+        }
+        card.setFrameOrigin(NSPoint::new(pad, pad));
+        // The frosted glass draws nothing off screen: give the card the dark tint it shows on a dark desktop
+        card.setWantsLayer(true);
+        if let Some(l) = card.layer() {
+            l.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(0.16, 0.17, 0.2, 0.96).CGColor()));
+        }
+        root.addSubview(&card);
+        root.layoutSubtreeIfNeeded();
+        let Some(rep) = root.bitmapImageRepForCachingDisplayInRect(root.bounds()) else { continue };
+        root.cacheDisplayInRect_toBitmapImageRep(root.bounds(), &rep);
+        let props = NSDictionary::new();
+        let Some(data) = (unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props) }) else { continue };
+        let path = format!("{prefix}-{name}.png");
+        if std::fs::write(&path, data.to_vec()).is_ok() {
+            println!("wrote {path}");
+            ok += 1;
+        }
+    }
+    if ok > 0 { 0 } else { 1 }
 }
 
 #[cfg(test)]

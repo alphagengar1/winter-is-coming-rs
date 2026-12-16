@@ -88,6 +88,14 @@ define_class!(
             with_app(|a| a.claude_card(tag));
         }
 
+        /// Return in a Claude card's reply box: its tag is the card id
+        #[unsafe(method(claudeReply:))]
+        fn claude_reply(&self, sender: &objc2_app_kit::NSTextField) {
+            let tag = sender.tag();
+            let text = sender.stringValue().to_string();
+            with_app(|a| a.claude_reply(tag, &text));
+        }
+
         /// Every Preferences control: its tag is its index in the control table
         #[unsafe(method(prefChanged:))]
         fn pref_changed(&self, sender: &AnyObject) {

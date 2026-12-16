@@ -1,0 +1,206 @@
+//! One readable line for a card: the chat's name, and what Claude said in a few words.
+
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+
+/// Longest line a card shows (characters)
+pub const LINE_MAX: usize = 110;
+/// How much of the end of a transcript to read for the chat's name (bytes)
+const TITLE_TAIL: u64 = 1 << 20;
+
+/// The chat's name from its transcript: the name the user gave it, else the one Claude Code made up.
+/// `None` when the transcript has neither (or cannot be read).
+pub fn chat_title(transcript_path: &str) -> Option<String> {
+    if transcript_path.is_empty() {
+        return None;
+    }
+    let mut f = File::open(transcript_path).ok()?;
+    let len = f.metadata().ok()?.len();
+    let start = len.saturating_sub(TITLE_TAIL);
+    f.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = Vec::with_capacity((len - start) as usize);
+    f.read_to_end(&mut buf).ok()?;
+    title_in(&String::from_utf8_lossy(&buf))
+}
+
+/// The latest custom title in transcript `text`, else the latest generated one
+pub fn title_in(text: &str) -> Option<String> {
+    let (mut custom, mut ai) = (None, None);
+    for line in text.lines() {
+        if !line.contains("-title\"") {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+        let pick = |k: &str| v.get(k).and_then(|t| t.as_str()).map(str::trim).filter(|t| !t.is_empty()).map(String::from);
+        match v.get("type").and_then(|t| t.as_str()) {
+            Some("custom-title") => custom = pick("customTitle").or(custom),
+            Some("ai-title") => ai = pick("aiTitle").or(ai),
+            _ => {}
+        }
+    }
+    custom.or(ai)
+}
+
+/// What a card says about one of Claude's messages
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Brief {
+    /// The question Claude ends on, else its first real sentence
+    pub headline: String,
+    /// A little of what just happened: the first real sentence when the headline is a question,
+    /// else the next one. Empty when there is nothing more.
+    pub context: String,
+    /// Claude asks the user something
+    pub question: bool,
+}
+
+/// Claude's message as a card shows it. Markdown, code and lead-ins like "Done!" are left out.
+pub fn brief(message: &str) -> Brief {
+    let sentences = sentences(message);
+    let real: Vec<&String> = sentences.iter().filter(|s| !is_filler(s) && !s.ends_with(':')).collect();
+    if let Some(q) = sentences.iter().rev().find(|s| s.ends_with('?')) {
+        let context = real.iter().find(|s| !s.ends_with('?')).map(|s| cut(s, LINE_MAX)).unwrap_or_default();
+        return Brief { headline: cut(q, LINE_MAX), context, question: true };
+    }
+    let headline = real
+        .first()
+        .copied()
+        .or_else(|| sentences.iter().find(|s| !is_filler(s)))
+        .or(sentences.first())
+        .map(|s| cut(s, LINE_MAX))
+        .unwrap_or_default();
+    let context = real.get(1).map(|s| cut(s, LINE_MAX)).unwrap_or_default();
+    Brief { headline, context, question: false }
+}
+
+/// [`brief`]'s headline alone
+pub fn one_line(message: &str) -> String {
+    brief(message).headline
+}
+
+fn is_filler(s: &str) -> bool {
+    let words = s.split_whitespace().count();
+    let t = s.trim_end_matches(['.', '!']).to_ascii_lowercase();
+    words <= 2 || matches!(t.as_str(), "all set" | "all done" | "got it" | "sure thing" | "here you go")
+}
+
+/// The sentences of `message`, with markdown and code blocks removed
+fn sentences(message: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut in_code = false;
+    for raw in message.lines() {
+        let line = raw.trim();
+        if line.starts_with("```") {
+            in_code = !in_code;
+            continue;
+        }
+        if in_code || line.is_empty() || line.starts_with('|') || line.chars().all(|c| "-=*_ ".contains(c)) {
+            continue;
+        }
+        let line = plain(line);
+        let mut cur = String::new();
+        let chars: Vec<char> = line.chars().collect();
+        for (i, &c) in chars.iter().enumerate() {
+            cur.push(c);
+            let end = matches!(c, '.' | '!' | '?') && chars.get(i + 1).is_none_or(|n| n.is_whitespace());
+            if end {
+                push(&mut out, &cur);
+                cur.clear();
+            }
+        }
+        push(&mut out, &cur);
+    }
+    out
+}
+
+fn push(out: &mut Vec<String>, s: &str) {
+    let s = s.trim();
+    if s.chars().any(char::is_alphanumeric) {
+        out.push(s.to_string());
+    }
+}
+
+/// A markdown line as plain text: no heading or list marks, emphasis, code ticks or link targets
+fn plain(line: &str) -> String {
+    let mut l = line.trim_start_matches(['#', '>', ' ']);
+    if let Some(r) = l.strip_prefix("- ").or_else(|| l.strip_prefix("* ")).or_else(|| l.strip_prefix("+ ")) {
+        l = r;
+    } else if let Some((n, r)) = l.split_once(". ") {
+        if !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()) {
+            l = r;
+        }
+    }
+    // [text](target) → text
+    let mut out = String::with_capacity(l.len());
+    let mut rest = l;
+    while let Some(open) = rest.find('[') {
+        let Some(mid) = rest[open..].find("](").map(|m| open + m) else { break };
+        let Some(close) = rest[mid..].find(')').map(|c| mid + c) else { break };
+        out.push_str(&rest[..open]);
+        out.push_str(&rest[open + 1..mid]);
+        rest = &rest[close + 1..];
+    }
+    out.push_str(rest);
+    out.replace("**", "").replace("__", "").replace('`', "")
+}
+
+/// Cut at a word boundary to at most `max` characters, with an ellipsis when cut
+fn cut(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let head: String = s.chars().take(max - 1).collect();
+    let head = match head.rfind(' ') {
+        Some(i) if i > max / 2 => &head[..i],
+        _ => &head,
+    };
+    format!("{}…", head.trim_end_matches([',', ';', ':', ' ']))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asks_the_question() {
+        let m = "I moved the parser into its own module.\n\n- **Tests:** all 40 pass\n\nWant me to also update the CI path?";
+        assert_eq!(one_line(m), "Want me to also update the CI path?");
+    }
+
+    #[test]
+    fn otherwise_the_first_real_sentence() {
+        let m = "Done! Here's what changed:\n\n## Summary\n- Moved `parse()` into [settings.rs](src/settings.rs). All tests pass.";
+        assert_eq!(one_line(m), "Moved parse() into settings.rs.");
+        assert_eq!(one_line("```\ncode?\n```\nThe build is fixed."), "The build is fixed.");
+        assert_eq!(one_line("Done."), "Done.");
+        assert_eq!(one_line(""), "");
+    }
+
+    #[test]
+    fn brief_gives_context() {
+        let b = brief("I fixed the parser and all 40 tests pass. The CI path is still old.\n\nShould I update it?");
+        assert!(b.question);
+        assert_eq!(b.headline, "Should I update it?");
+        assert_eq!(b.context, "I fixed the parser and all 40 tests pass.");
+        let b = brief("Done! Fixed the parser. The CI path is still old.");
+        assert!(!b.question);
+        assert_eq!((b.headline.as_str(), b.context.as_str()), ("Fixed the parser.", "The CI path is still old."));
+    }
+
+    #[test]
+    fn long_lines_are_cut_at_a_word() {
+        let m = "word ".repeat(60);
+        let l = one_line(&m);
+        assert!(l.chars().count() <= LINE_MAX && l.ends_with('…') && !l.contains("wor…"), "{l}");
+    }
+
+    #[test]
+    fn custom_title_wins_over_the_made_up_one() {
+        let t = r#"{"type":"ai-title","aiTitle":"Folder scan"}
+{"type":"user","message":"hi"}
+{"type":"custom-title","customTitle":"Gym plan"}
+{"type":"ai-title","aiTitle":"Later scan"}"#;
+        assert_eq!(title_in(t).as_deref(), Some("Gym plan"));
+        assert_eq!(title_in(r#"{"type":"ai-title","aiTitle":"Folder scan"}"#).as_deref(), Some("Folder scan"));
+        assert_eq!(title_in("{}"), None);
+    }
+}

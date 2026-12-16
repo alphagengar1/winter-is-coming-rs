@@ -73,6 +73,9 @@ pub enum StatusGlow {
     /// A session finished at `since` (same clock as [`DisplayView::time`]): the bulbs turn green
     /// and gold for a moment, then fade back
     Done { since: f64 },
+    /// A finished session's card is still up, unread: the bulbs breathe green and gold, gently,
+    /// until it is dismissed or the session goes back to work
+    Unread,
     /// A session stopped on an error at `since`: the bulbs turn red for a moment, then fade back
     Error { since: f64 },
 }
@@ -111,7 +114,7 @@ impl StatusGlow {
     pub fn shows(self, time: f64) -> bool {
         match self {
             StatusGlow::None | StatusGlow::Working => false,
-            StatusGlow::Waiting | StatusGlow::Input => true,
+            StatusGlow::Waiting | StatusGlow::Input | StatusGlow::Unread => true,
             StatusGlow::Done { since } | StatusGlow::Error { since } => (0.0..DONE_BLINK).contains(&(time - since)),
         }
     }
@@ -125,6 +128,11 @@ impl StatusGlow {
             StatusGlow::None | StatusGlow::Working => None,
             StatusGlow::Waiting => Some(StatusBulb { color: AMBER, level: 0.75 + 0.25 * breath, glow: 0.6 + 0.4 * breath }),
             StatusGlow::Input => Some(StatusBulb { color: SKY, level: 0.75 + 0.25 * breath, glow: 0.6 + 0.4 * breath }),
+            StatusGlow::Unread => {
+                // Each bulb breathes a little out of step with its neighbours, so the strand shimmers
+                let b = 0.5 + 0.5 * (time * 1.6 - index as f64 * 0.35).sin();
+                Some(StatusBulb { color: HAPPY[index % HAPPY.len()], level: 0.7 + 0.3 * b, glow: 0.3 + 0.3 * b })
+            }
             StatusGlow::Done { since } => {
                 let t = time - since;
                 if !(0.0..DONE_BLINK).contains(&t) {

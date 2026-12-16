@@ -793,6 +793,11 @@ impl App {
         self.update_status_title();
     }
 
+    pub fn claude_reply(&mut self, tag: isize, text: &str) {
+        self.claude.reply(tag as u64, text);
+        self.update_status_title();
+    }
+
     pub fn claude_hot_key(&mut self, key: u32) {
         self.claude.hot_key(key);
         self.update_status_title();
