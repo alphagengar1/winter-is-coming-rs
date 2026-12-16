@@ -207,7 +207,7 @@ fn drawing_registers_art_once_and_pushes_expected_sprites() {
     let art = FestiveArt::register(&mut sink);
     assert_eq!(sink.slots.len(), 18); // 12 festive textures + the Santa cap, a blush and 4 bubbles for the Claude pet
     let atlas_bytes: u32 = sink.slots.iter().map(|(_, w, h)| w * h * 4).sum();
-    assert!(atlas_bytes < 320_000, "festive art uses {atlas_bytes} bytes");
+    assert!(atlas_bytes < 340_000, "festive art uses {atlas_bytes} bytes");
 
     // Nothing on: nothing drawn
     art.draw(&mut sink, &s.festive, &s.view());
@@ -326,10 +326,9 @@ fn each_status_has_its_own_colour() {
     };
     let t = s.time;
 
-    // Done: happy greens and golds, no blue, no red
+    // Done: green (the green and yellow swap is only for the pop-up), no blue, no red
     let done = bulbs(&s, StatusGlow::Done { since: t - 1.0 });
     assert!(done.iter().any(|c| c[1] > c[0] && c[1] > c[2]), "some green: {done:?}");
-    assert!(done.iter().any(|c| c[0] > 200 && c[1] > 170 && c[2] < 150), "some gold: {done:?}");
     assert!(done.iter().all(|c| c[1] > c[2]), "never blue: {done:?}");
 
     // Waiting for an answer: blue
@@ -357,12 +356,13 @@ fn status_halo_is_clearly_bigger_than_a_plain_twinkle() {
         let mut v = s.view();
         v.status = status;
         art.draw(&mut sink, &s.festive, &v);
-        sink.sprites.iter().filter(|p| p.tex == art.light_glow).map(|p| p.w).fold(0.0f32, f32::max)
+        // Each bulb's own halo is square; the warm haze along the strand is wider than tall
+        sink.sprites.iter().filter(|p| p.tex == art.light_glow && p.w == p.h).map(|p| p.w).fold(0.0f32, f32::max)
     };
     let plain = biggest(StatusGlow::None);
     let done = biggest(StatusGlow::Done { since: s.time - 0.5 });
-    // The user asked for more glow on events: a wide bloom around every bulb
-    assert!(done > plain * 1.3, "an event halo stands out: {plain} → {done}");
+    // Events glow a little more than the plain lights, without a wide bloom
+    assert!(done > plain, "an event halo stands out: {plain} → {done}");
     assert!(biggest(StatusGlow::Waiting) > plain);
 }
 

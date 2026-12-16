@@ -277,12 +277,19 @@ pub fn bulb() -> Canvas {
     c
 }
 
-/// Soft white glow (16 x 16 pt) that the sprite colour tints, for the light bulbs. The Swift app
+/// Soft white glow (32 x 32 pt) that the sprite colour tints, for the light bulbs. The Swift app
 /// tinted its warm glow fully to the bulb colour (`colorBlendFactor = 1`); a white glow multiplied
 /// by the colour gives the same result.
 pub fn light_glow() -> Canvas {
-    let mut c = canvas(16.0, 16.0);
-    c.radial_gradient(8.0, 8.0, 8.0, &[(0.0, Rgba(1.0, 1.0, 1.0, 0.9)), (0.4, Rgba(1.0, 1.0, 1.0, 0.3)), (1.0, Rgba(1.0, 1.0, 1.0, 0.0))]);
+    // 32 pt with a smooth, bell-shaped falloff, so even a large halo has no visible rings or steps
+    let mut c = canvas(32.0, 32.0);
+    let stops: Vec<(f64, Rgba)> = (0..=12)
+        .map(|i| {
+            let t = i as f64 / 12.0;
+            (t, Rgba(1.0, 1.0, 1.0, (0.9 * (-4.5 * t * t).exp() * (1.0 - t * t)) as f32))
+        })
+        .collect();
+    c.radial_gradient(16.0, 16.0, 16.0, &stops);
     c
 }
 
@@ -373,7 +380,7 @@ mod tests {
     #[test]
     fn every_texture_has_ink_and_expected_size() {
         let cases: [(Canvas, u32, u32); 9] = [
-            (light_glow(), 32, 32),
+            (light_glow(), 64, 64),
             (solid(), 2, 2),
             (penguin(), 36, 44),
             (reindeer(true), 64, 52),

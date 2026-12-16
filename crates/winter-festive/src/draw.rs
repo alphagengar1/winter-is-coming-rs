@@ -150,8 +150,8 @@ impl StatusGlow {
             StatusGlow::None | StatusGlow::Working => None,
             StatusGlow::Waiting => Some(StatusBulb { color: AMBER, level: 0.75 + 0.25 * breath, glow: 0.6 + 0.4 * breath }),
             StatusGlow::Input => Some(StatusBulb { color: SKY, level: 0.75 + 0.25 * breath, glow: 0.6 + 0.4 * breath }),
-            // Steady green and gold, bulb by bulb, until the card is read
-            StatusGlow::Unread => Some(StatusBulb { color: HAPPY[index % HAPPY.len()], level: 0.95, glow: 0.6 }),
+            // Steady green until the card is read
+            StatusGlow::Unread => Some(StatusBulb { color: HAPPY[0], level: 0.95, glow: 0.6 }),
             StatusGlow::Done { since } => {
                 let t = time - since;
                 if !(0.0..DONE_BLINK).contains(&t) {
@@ -159,8 +159,9 @@ impl StatusGlow {
                 }
                 // Happy green and gold, then a soft fade back
                 let fade = fade_out(t);
-                let color = HAPPY[index % HAPPY.len()];
-                let _ = level;
+                // One colour along the strand: the green and yellow swap is only for the pop-up
+                let color = HAPPY[0];
+                let _ = (level, index);
                 Some(StatusBulb { color, level: fade, glow: fade })
             }
             StatusGlow::Error { since } => {
@@ -459,7 +460,7 @@ impl FestiveArt {
                 0 => {
                     let (size, alpha) = match halo {
                         // An event: a halo up to twice the usual size and nearly opaque at its core
-                        Some(h) => (44.0 + 36.0 * h, (0.6 + 0.4 * h).min(1.0)),
+                        Some(h) => (40.0 + 14.0 * h, (0.45 + 0.25 * h).min(0.75)),
                         None => (50.0, (0.95 * level).min(1.0)),
                     };
                     // Every halo leans warm, like old incandescent Christmas bulbs
@@ -473,11 +474,6 @@ impl FestiveArt {
                     // A soft warm haze shared along the strand
                     let haze = Sprite::new(p.0 as f32, (p.1 - 6.0) as f32, 70.0, 56.0, 0, 0);
                     put(sink, haze, self.light_glow, layer::FRONT, rgba(WARM_GLOW[0], WARM_GLOW[1], WARM_GLOW[2], 0.3 * level.min(1.0)));
-                    if let Some(h) = halo {
-                        // ...and a wide, faint bloom around it, so the whole strand lights the menu bar edge
-                        let b = Sprite::new(p.0 as f32, (p.1 - 6.0) as f32, 96.0, 96.0, 0, 0);
-                        put(sink, b, self.light_glow, layer::FRONT, rgba(col[0], col[1], col[2], 0.3 * h));
-                    }
                 }
                 1 => {
                     if let Some(q) = prev {
