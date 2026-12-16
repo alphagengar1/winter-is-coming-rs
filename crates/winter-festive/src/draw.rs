@@ -191,8 +191,6 @@ pub struct FestiveArt {
     pub sleigh: u16,
     pub hat: u16,
     pub bulb: u16,
-    /// The bulb drawn large, for Claude events
-    pub bulb_big: u16,
     pub light_glow: u16,
     pub solid: u16,
     pub frost: [u16; 3],
@@ -258,7 +256,6 @@ impl FestiveArt {
             sleigh: reg(sink, "festive.sleigh", art::sleigh()),
             hat: reg(sink, "festive.hat", art::hat()),
             bulb: reg(sink, "festive.bulb", art::bulb()),
-            bulb_big: reg(sink, "festive.bulb_big", art::bulb_big()),
             light_glow: reg(sink, "festive.lightglow", art::light_glow()),
             solid: reg(sink, "festive.solid", art::solid()),
             frost,
@@ -494,12 +491,7 @@ impl FestiveArt {
                     let t = |c: f64| 0.15 + 0.85 * c;
                     let node = Affine::node(p.0, p.1, sway * 0.05, 1.0, 1.0);
                     let color = rgba(t(col[0]), t(col[1]), t(col[2]), (0.55 + 0.45 * level).min(1.0));
-                    // During a Claude event the bulbs grow, so the strand is hard to miss
-                    if halo.is_some() {
-                        put(sink, node.sprite(9.0, 13.5, (0.5, 0.95)), self.bulb_big, layer::FRONT, color);
-                    } else {
-                        put(sink, node.sprite(5.0, 7.5, (0.5, 0.95)), self.bulb, layer::FRONT, color);
-                    }
+                    put(sink, node.sprite(5.0, 7.5, (0.5, 0.95)), self.bulb, layer::FRONT, color);
                 }
             }
             prev = Some(p);

@@ -277,15 +277,6 @@ pub fn bulb() -> Canvas {
     c
 }
 
-/// The bulb at twice the size, drawn sharp, for when the strand shows a Claude event
-pub fn bulb_big() -> Canvas {
-    let mut c = canvas(12.0, 18.0);
-    c.ellipse(6.0, 6.8, 4.8, 6.4, WHITE);
-    c.ellipse(4.6, 8.4, 1.6, 2.4, WHITE);
-    c.fill(&RoundRect { x: 3.8, y: 12.8, w: 4.4, h: 4.4, r: 0.6 }, Rgba::rgb(0.12, 0.25, 0.14));
-    c
-}
-
 /// Soft white glow (16 x 16 pt) that the sprite colour tints, for the light bulbs. The Swift app
 /// tinted its warm glow fully to the bulb colour (`colorBlendFactor = 1`); a white glow multiplied
 /// by the colour gives the same result.

@@ -205,7 +205,7 @@ fn drawing_registers_art_once_and_pushes_expected_sprites() {
     let mut s = Sim::new();
     let mut sink = RecordingSink::default();
     let art = FestiveArt::register(&mut sink);
-    assert_eq!(sink.slots.len(), 19); // 13 festive textures + the Santa cap, a blush and 4 bubbles for the Claude pet
+    assert_eq!(sink.slots.len(), 18); // 12 festive textures + the Santa cap, a blush and 4 bubbles for the Claude pet
     let atlas_bytes: u32 = sink.slots.iter().map(|(_, w, h)| w * h * 4).sum();
     assert!(atlas_bytes < 320_000, "festive art uses {atlas_bytes} bytes");
 
@@ -229,7 +229,7 @@ fn drawing_registers_art_once_and_pushes_expected_sprites() {
     s.settings.lights = LightMode::Multi;
     s.step(&CursorState::default());
     art.draw(&mut sink, &s.festive, &s.view());
-    let bulbs = sink.sprites.iter().filter(|p| (p.tex == art.bulb || p.tex == art.bulb_big)).count();
+    let bulbs = sink.sprites.iter().filter(|p| p.tex == art.bulb).count();
     let glows = sink.sprites.iter().filter(|p| p.tex == art.light_glow).count();
     let top = lights::count(1420.0, s.settings.light_spacing) + 1;
     // Each bulb has its own halo and a share of the warm haze along the strand
@@ -237,7 +237,7 @@ fn drawing_registers_art_once_and_pushes_expected_sprites() {
     // Light halos blend normally: additive light on the transparent overlay never reaches the screen
     assert!(sink.sprites.iter().filter(|p| p.tex == art.light_glow).all(|p| p._pad & 1 == 0));
     // Bulbs hang just under the menu bar
-    let first = sink.sprites.iter().find(|p| (p.tex == art.bulb || p.tex == art.bulb_big)).unwrap();
+    let first = sink.sprites.iter().find(|p| p.tex == art.bulb).unwrap();
     assert!(first.y < 900.0 - 24.0 && first.y > 900.0 - 24.0 - 14.0);
 }
 
@@ -274,7 +274,7 @@ fn status_glow_draws_when_lights_off() {
     let art = FestiveArt::register(&mut sink);
     s.settings.lights = LightMode::Off;
     s.step(&CursorState::default());
-    let bulbs = |sink: &RecordingSink| sink.sprites.iter().filter(|p| (p.tex == art.bulb || p.tex == art.bulb_big)).count();
+    let bulbs = |sink: &RecordingSink| sink.sprites.iter().filter(|p| p.tex == art.bulb).count();
 
     sink.sprites.clear();
     art.draw(&mut sink, &s.festive, &s.view());
@@ -286,8 +286,8 @@ fn status_glow_draws_when_lights_off() {
     art.draw(&mut sink, &s.festive, &s.view());
     let n = bulbs(&sink);
     assert!(n > 4 && n <= (STATUS_STRAND / s.settings.light_spacing) as usize + 1, "{n} bulbs");
-    assert!(sink.sprites.iter().filter(|p| (p.tex == art.bulb || p.tex == art.bulb_big)).all(|p| (p.x - 720.0).abs() <= STATUS_STRAND as f32 / 2.0 + 2.0));
-    let amber = sink.sprites.iter().find(|p| (p.tex == art.bulb || p.tex == art.bulb_big)).unwrap().rgba;
+    assert!(sink.sprites.iter().filter(|p| p.tex == art.bulb).all(|p| (p.x - 720.0).abs() <= STATUS_STRAND as f32 / 2.0 + 2.0));
+    let amber = sink.sprites.iter().find(|p| p.tex == art.bulb).unwrap().rgba;
     assert!(amber[0] > amber[2], "amber, not blue: {amber:?}");
 
     // Done: blinks for a few seconds, then goes away
@@ -306,7 +306,7 @@ fn status_glow_draws_when_lights_off() {
     sink.sprites.clear();
     art.draw(&mut sink, &s.festive, &s.view());
     let colours: std::collections::HashSet<[u8; 4]> =
-        sink.sprites.iter().filter(|p| (p.tex == art.bulb || p.tex == art.bulb_big)).map(|p| p.rgba).collect();
+        sink.sprites.iter().filter(|p| p.tex == art.bulb).map(|p| p.rgba).collect();
     assert_eq!(colours.len(), 1, "every bulb shows the status colour");
 }
 
@@ -322,7 +322,7 @@ fn each_status_has_its_own_colour() {
         let mut s2 = s.view();
         s2.status = status;
         art.draw(&mut sink, &s.festive, &s2);
-        sink.sprites.iter().filter(|p| (p.tex == art.bulb || p.tex == art.bulb_big)).map(|p| p.rgba).collect::<Vec<_>>()
+        sink.sprites.iter().filter(|p| p.tex == art.bulb).map(|p| p.rgba).collect::<Vec<_>>()
     };
     let t = s.time;
 
