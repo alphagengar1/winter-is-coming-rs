@@ -29,6 +29,9 @@ pub struct DisplayView<'a> {
     pub wind: &'a WindField,
     /// Claude Code session status shown on the light strand
     pub status: StatusGlow,
+    /// Seconds since a Claude card last popped up (`f64::INFINITY` if none): the strand flickers
+    /// in the status colours for [`ALERT_SECS`] after
+    pub alert_age: f64,
     /// Claude Code session status shown by the Claude pet
     pub pet: PetMood,
 }
@@ -84,10 +87,19 @@ pub enum StatusGlow {
 /// times faster than the Swift app's barely visible shimmer, so the string clearly twinkles.
 /// Smooth noise, so nothing flashes or blinks in unison.
 fn twinkle(index: usize, time: f64) -> f64 {
-    // `lights::brightness` is 0.775...1.0; stretch it to 0.3...1.0
-    let n = (lights::brightness(index, time * 2.6) - 0.775) / 0.225;
-    0.3 + 0.7 * n.clamp(0.0, 1.0)
+    // `lights::brightness` is 0.775...1.0; stretch it to 0...1
+    let norm = |b: f64| ((b - 0.775) / 0.225).clamp(0.0, 1.0);
+    let drift = 0.35 + 0.65 * norm(lights::brightness(index, time * 2.6));
+    // A fast, uneven flicker on top, like a filament: mostly steady with quick dips
+    let fast = norm(lights::brightness(index * 7 + 3, time * 22.0));
+    let flicker = if fast < 0.2 { 0.55 + fast * 2.0 } else { 0.9 + 0.1 * fast };
+    drift * flicker
 }
+
+/// Seconds the strand flickers when a Claude card pops up
+pub const ALERT_SECS: f64 = 2.2;
+/// Warm incandescent light, mixed into every halo for the Christmas glow
+const WARM_GLOW: [f64; 3] = [1.0, 0.72, 0.38];
 
 /// Seconds the strand shows a finished session (or an error) before it fades back
 pub const DONE_BLINK: f64 = 6.0;
@@ -110,6 +122,16 @@ pub struct StatusBulb {
 }
 
 impl StatusGlow {
+    /// The two colours the strand flickers between when a card pops up
+    pub fn alert_colors(self) -> [[f64; 3]; 2] {
+        match self {
+            StatusGlow::Waiting => [AMBER, WARM_GLOW],
+            StatusGlow::Input => [SKY, [0.85, 0.93, 1.0]],
+            StatusGlow::Error { .. } => [RED, WARM_GLOW],
+            _ => HAPPY,
+        }
+    }
+
     /// Whether the status has something to show at `time` when the Christmas lights are off
     pub fn shows(self, time: f64) -> bool {
         match self {
@@ -368,7 +390,8 @@ impl FestiveArt {
     pub fn draw_lights(&self, sink: &mut dyn SpriteSink, v: &DisplayView<'_>) {
         let s = v.settings;
         let glow = v.status;
-        if s.lights == LightMode::Off && !glow.shows(v.time) {
+        let alert = (v.alert_age < ALERT_SECS).then(|| 1.0 - v.alert_age / ALERT_SECS);
+        if s.lights == LightMode::Off && !glow.shows(v.time) && alert.is_none() {
             return;
         }
         let d = v.display;
@@ -382,7 +405,7 @@ impl FestiveArt {
             (d.min_x + 10.0, d.max_x() - 10.0)
         };
         for pass in 0..3 {
-            self.light_string(sink, s, v.time, wind, pass, min_x, max_x, d.max_y() - top, 0, glow, |_| true);
+            self.light_string(sink, s, v.time, wind, pass, min_x, max_x, d.max_y() - top, 0, glow, alert, |_| true);
         }
     }
 
@@ -401,6 +424,7 @@ impl FestiveArt {
         y: f64,
         seed_index: usize,
         glow: StatusGlow,
+        alert: Option<f64>,
         visible: impl Fn(f64) -> bool,
     ) {
         let spacing = s.light_spacing.max(4.0);
@@ -423,15 +447,32 @@ impl FestiveArt {
                 Some(b) => (b.color, b.level * s.light_brightness.max(1.0), Some(b.glow)),
                 None => (base, own * s.light_brightness, None),
             };
+            // A card just popped up: every bulb flickers hard between the event's two colours
+            let (col, level, halo) = match alert {
+                Some(_) => {
+                    let pal = glow.alert_colors();
+                    let phase = (time * 7.0 + (i as f64 * 0.618).fract() * 0.9).fract();
+                    let on = phase < 0.62;
+                    let pick = ((time * 3.5) as usize + i) % 2;
+                    (pal[pick], if on { 1.0 } else { 0.2 }, Some(if on { 1.0 } else { 0.35 }))
+                }
+                None => (col, level, halo),
+            };
             match pass {
                 0 => {
                     let (size, alpha) = match halo {
                         // An event: a halo up to twice the usual size and nearly opaque at its core
-                        Some(h) => (30.0 + 30.0 * h, (0.35 + 0.5 * h).min(0.85)),
-                        None => (30.0, (0.3 * level).min(0.6)),
+                        Some(h) => (44.0 + 36.0 * h, (0.6 + 0.4 * h).min(1.0)),
+                        None => (50.0, (0.95 * level).min(1.0)),
                     };
+                    // Every halo leans warm, like old incandescent Christmas bulbs
+                    let w = if halo.is_some() { 0.15 } else { 0.4 };
+                    let gc = [0, 1, 2].map(|k| col[k] * (1.0 - w) + WARM_GLOW[k] * w);
                     let g = Sprite::new(p.0 as f32, (p.1 - 4.0) as f32, size as f32, size as f32, 0, 0).additive();
-                    put(sink, g, self.light_glow, layer::FRONT, rgba(col[0], col[1], col[2], alpha));
+                    put(sink, g, self.light_glow, layer::FRONT, rgba(gc[0], gc[1], gc[2], alpha));
+                    // A soft warm haze shared along the strand
+                    let haze = Sprite::new(p.0 as f32, (p.1 - 6.0) as f32, 70.0, 56.0, 0, 0).additive();
+                    put(sink, haze, self.light_glow, layer::FRONT, rgba(WARM_GLOW[0], WARM_GLOW[1], WARM_GLOW[2], 0.3 * level.min(1.0)));
                     if let Some(h) = halo {
                         // ...and a wide, faint bloom around it, so the whole strand lights the menu bar edge
                         let b = Sprite::new(p.0 as f32, (p.1 - 6.0) as f32, 96.0, 96.0, 0, 0).additive();

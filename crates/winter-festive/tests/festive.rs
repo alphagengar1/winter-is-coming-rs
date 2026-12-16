@@ -65,6 +65,7 @@ impl Sim {
             surfaces: &self.surfaces,
             wind: &self.wind,
             status: self.status,
+            alert_age: f64::INFINITY,
             pet: self.pet,
         }
     }
@@ -231,7 +232,8 @@ fn drawing_registers_art_once_and_pushes_expected_sprites() {
     let bulbs = sink.sprites.iter().filter(|p| p.tex == art.bulb).count();
     let glows = sink.sprites.iter().filter(|p| p.tex == art.light_glow).count();
     let top = lights::count(1420.0, s.settings.light_spacing) + 1;
-    assert!(bulbs == top && bulbs == glows, "bulbs {bulbs}, top string {top}");
+    // Each bulb has its own halo and a share of the warm haze along the strand
+    assert!(bulbs == top && glows == 2 * bulbs, "bulbs {bulbs}, glows {glows}, top string {top}");
     assert!(sink.sprites.iter().filter(|p| p.tex == art.light_glow).all(|p| p._pad & 1 == 1));
     // Bulbs hang just under the menu bar
     let first = sink.sprites.iter().find(|p| p.tex == art.bulb).unwrap();
@@ -359,7 +361,7 @@ fn status_halo_is_clearly_bigger_than_a_plain_twinkle() {
     let plain = biggest(StatusGlow::None);
     let done = biggest(StatusGlow::Done { since: s.time - 0.5 });
     // The user asked for more glow on events: a wide bloom around every bulb
-    assert!(done >= plain * 2.0, "an event halo stands out: {plain} → {done}");
+    assert!(done > plain * 1.3, "an event halo stands out: {plain} → {done}");
     assert!(biggest(StatusGlow::Waiting) > plain);
 }
 

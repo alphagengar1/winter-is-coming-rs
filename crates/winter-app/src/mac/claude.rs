@@ -111,6 +111,8 @@ pub struct Claude {
     clock: Instant,
     done_at: Option<Instant>,
     error_at: Option<Instant>,
+    /// When the newest card popped up
+    alert_at: Option<Instant>,
     hot_keys: HotKeys,
     cards_on: bool,
     hot_keys_on: bool,
@@ -165,6 +167,7 @@ impl Claude {
             clock: Instant::now(),
             done_at: None,
             error_at: None,
+            alert_at: None,
             hot_keys: HotKeys::default(),
             cards_on: true,
             hot_keys_on: true,
@@ -320,9 +323,11 @@ impl Claude {
                 let back_at_work = matches!(ev.hook_event_name.as_str(), "UserPromptSubmit" | "SessionStart" | "PostToolUse");
                 let id = ev.session_id.clone();
                 let change = self.sessions.apply(&ev, host, now);
-                // The chat's name, read when a card may show it (not on every tool call)
+                // The chat's name, read when a card may show it (not on every tool call): the Claude
+                // app's sidebar name for its sessions, else the name in the transcript
                 if ev.hook_event_name != "PostToolUse" {
-                    if let Some(t) = winter_claude::summary::chat_title(&ev.transcript_path) {
+                    let app_title = winter_claude::desktop::find(&id).map(|d| d.title).filter(|t| !t.is_empty());
+                    if let Some(t) = app_title.or_else(|| winter_claude::summary::chat_title(&ev.transcript_path)) {
                         self.sessions.set_title(&id, t);
                     }
                 }
@@ -414,6 +419,11 @@ impl Claude {
         } else {
             StatusGlow::None
         }
+    }
+
+    /// Seconds since the newest card popped up (infinity if none yet)
+    pub fn alert_age(&self) -> f64 {
+        self.alert_at.map_or(f64::INFINITY, |t| t.elapsed().as_secs_f64())
     }
 
     /// What the Claude pet shows at model time `model_time`
@@ -522,7 +532,7 @@ impl Claude {
             Host::Terminal(t) if t == "Apple_Terminal" => open_bundle("com.apple.Terminal"),
             Host::Terminal(t) if t == "iTerm.app" => open_bundle("com.googlecode.iterm2"),
             Host::Terminal(t) if t == "vscode" => open_bundle("com.microsoft.VSCode"),
-            _ => open_bundle(CLAUDE_APP_BUNDLE),
+            _ => open_claude_app_session(id),
         }
     }
 
@@ -656,6 +666,7 @@ impl Claude {
             cardlook::card_view(kind, text, CARD_W, h, if permission { 3 } else { 2 }, &made, &open, reply.as_ref(), close.as_ref(), mtm);
 
         panel.setContentView(Some(&view));
+        self.alert_at = Some(Instant::now());
         self.cards.push(Card { id, session: session.to_string(), kind, permission, panel, height: h });
         self.layout();
     }
@@ -689,6 +700,23 @@ impl Claude {
             top -= c.height + GAP;
         }
     }
+}
+
+/// Open Claude Code session `id` in the Claude app: exactly that chat when the app knows it, else
+/// just the app
+fn open_claude_app_session(id: &str) {
+    let id = id.to_string();
+    let _ = std::thread::Builder::new().stack_size(64 * 1024).spawn(move || {
+        match winter_claude::desktop::find(&id) {
+            Some(d) => {
+                let _ = Command::new("/usr/bin/open").arg(d.url()).status();
+            }
+            None => {
+                let _ = Command::new("/usr/bin/open").arg("-b").arg(CLAUDE_APP_BUNDLE).status();
+            }
+        }
+        focus_with_yabai(CLAUDE_APP_BUNDLE);
+    });
 }
 
 fn reply_placeholder(host: &Host) -> &'static str {

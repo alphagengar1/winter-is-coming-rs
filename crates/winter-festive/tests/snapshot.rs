@@ -144,7 +144,7 @@ fn snapshots() {
     let wind = WindField::new(1440.0, 900.0, 7);
     let festive = Festive::new(7);
     let mut settings = AppSettings { events: false, flyover_gap: 0.0, ..Default::default() };
-    settings.lights = LightMode::Multi;
+    settings.lights = if std::env::var_os("WINTER_SNAPSHOT_WARM").is_some() { LightMode::Warm } else { LightMode::Multi };
 
     let mut sink = PixelSink::default();
     let mut art = FestiveArt::register(&mut sink);
@@ -174,6 +174,7 @@ fn snapshots() {
             surfaces: &surfaces,
             wind: &wind,
             status,
+            alert_age: f64::INFINITY,
             pet,
         };
         sink.sprites.clear();

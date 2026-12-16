@@ -458,6 +458,7 @@ impl App {
         }
 
         let status = self.claude.glow(self.model.time());
+        let alert_age = self.claude.alert_age();
         let pet = self.claude.pet(self.model.time(), self.settings.claude_snowman);
         let Some(o) = self.overlays.iter_mut().find(|o| o.id == id) else { return };
         let model = &mut self.model;
@@ -495,6 +496,7 @@ impl App {
             surfaces: &model.surfaces,
             wind: &model.wind,
             status,
+            alert_age,
             pet,
         };
         festive_art.draw_scene(&mut f, &model.festive, &view);
@@ -517,6 +519,7 @@ impl App {
             surfaces: &model.surfaces,
             wind: &model.wind,
             status,
+            alert_age,
             pet,
         };
         let mut f = o.strip.begin(&mut self.gpu);
