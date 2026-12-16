@@ -41,19 +41,40 @@ pub fn title_in(text: &str) -> Option<String> {
     custom.or(ai)
 }
 
-/// A one-line notification for Claude's message: the question it ends on, if it asks one, else its
-/// first real sentence. Markdown, code and lead-ins like "Done!" are left out.
-pub fn one_line(message: &str) -> String {
+/// What a card says about one of Claude's messages
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Brief {
+    /// The question Claude ends on, else its first real sentence
+    pub headline: String,
+    /// A little of what just happened: the first real sentence when the headline is a question,
+    /// else the next one. Empty when there is nothing more.
+    pub context: String,
+    /// Claude asks the user something
+    pub question: bool,
+}
+
+/// Claude's message as a card shows it. Markdown, code and lead-ins like "Done!" are left out.
+pub fn brief(message: &str) -> Brief {
     let sentences = sentences(message);
+    let real: Vec<&String> = sentences.iter().filter(|s| !is_filler(s) && !s.ends_with(':')).collect();
     if let Some(q) = sentences.iter().rev().find(|s| s.ends_with('?')) {
-        return cut(q, LINE_MAX);
+        let context = real.iter().find(|s| !s.ends_with('?')).map(|s| cut(s, LINE_MAX)).unwrap_or_default();
+        return Brief { headline: cut(q, LINE_MAX), context, question: true };
     }
-    let first = sentences
-        .iter()
-        .find(|s| !is_filler(s) && !s.ends_with(':'))
+    let headline = real
+        .first()
+        .copied()
         .or_else(|| sentences.iter().find(|s| !is_filler(s)))
-        .or(sentences.first());
-    first.map(|s| cut(s, LINE_MAX)).unwrap_or_default()
+        .or(sentences.first())
+        .map(|s| cut(s, LINE_MAX))
+        .unwrap_or_default();
+    let context = real.get(1).map(|s| cut(s, LINE_MAX)).unwrap_or_default();
+    Brief { headline, context, question: false }
+}
+
+/// [`brief`]'s headline alone
+pub fn one_line(message: &str) -> String {
+    brief(message).headline
 }
 
 fn is_filler(s: &str) -> bool {
@@ -152,6 +173,17 @@ mod tests {
         assert_eq!(one_line("```\ncode?\n```\nThe build is fixed."), "The build is fixed.");
         assert_eq!(one_line("Done."), "Done.");
         assert_eq!(one_line(""), "");
+    }
+
+    #[test]
+    fn brief_gives_context() {
+        let b = brief("I fixed the parser and all 40 tests pass. The CI path is still old.\n\nShould I update it?");
+        assert!(b.question);
+        assert_eq!(b.headline, "Should I update it?");
+        assert_eq!(b.context, "I fixed the parser and all 40 tests pass.");
+        let b = brief("Done! Fixed the parser. The CI path is still old.");
+        assert!(!b.question);
+        assert_eq!((b.headline.as_str(), b.context.as_str()), ("Fixed the parser.", "The CI path is still old."));
     }
 
     #[test]

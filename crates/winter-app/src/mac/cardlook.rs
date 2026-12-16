@@ -1,13 +1,13 @@
 //! The look of the Claude cards: small, calm and quiet. A dark frosted card, a coloured dot and
 //! label for the event (the same colours as the status lights), the title, one or two lines of
-//! text, and plain pill buttons. Nothing moves.
+//! text, a dim line of context, and plain pill buttons or a reply box. Nothing moves.
 
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{sel, AllocAnyThread, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSButton, NSColor, NSFont, NSFontAttributeName, NSFontWeightMedium, NSFontWeightRegular, NSFontWeightSemibold,
-    NSForegroundColorAttributeName, NSLineBreakMode, NSTextField, NSView, NSVisualEffectBlendingMode,
+    NSButton, NSColor, NSFocusRingType, NSFont, NSFontAttributeName, NSFontWeightMedium, NSFontWeightRegular,
+    NSFontWeightSemibold, NSForegroundColorAttributeName, NSLineBreakMode, NSTextField, NSView, NSVisualEffectBlendingMode,
     NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
 };
 use objc2_foundation::{NSAttributedString, NSDictionary, NSPoint, NSRect, NSSize, NSString};
@@ -40,7 +40,7 @@ impl CardKind {
     fn label(self) -> &'static str {
         match self {
             CardKind::Permission => "Needs your OK",
-            CardKind::Question => "Waiting for you",
+            CardKind::Question => "Question for you",
             CardKind::Done => "Done",
             CardKind::Error => "Stopped on an error",
         }
@@ -51,6 +51,8 @@ const CORNER: f64 = 12.0;
 const PAD: f64 = 14.0;
 pub const BUTTON_H: f64 = 22.0;
 const BUTTON_Y: f64 = 12.0;
+/// Height of the dim context line
+const CONTEXT_H: f64 = 15.0;
 
 fn color(c: [f64; 3], a: f64) -> Retained<NSColor> {
     NSColor::colorWithSRGBRed_green_blue_alpha(c[0], c[1], c[2], a)
@@ -99,6 +101,54 @@ pub fn button(
     b
 }
 
+fn attributed(text: &str, size: f64, c: [f64; 3], a: f64) -> Retained<NSAttributedString> {
+    let font = NSFont::systemFontOfSize_weight(size, unsafe { NSFontWeightRegular });
+    let ink = color(c, a);
+    let keys = unsafe { [NSFontAttributeName, NSForegroundColorAttributeName] };
+    let font_obj: &AnyObject = &font;
+    let ink_obj: &AnyObject = &ink;
+    let attrs = NSDictionary::from_slices(&keys, &[font_obj, ink_obj]);
+    unsafe { NSAttributedString::initWithString_attributes(NSAttributedString::alloc(), &NSString::from_str(text), Some(&attrs)) }
+}
+
+/// The reply box along the bottom of a session card. Return sends what is typed (to `claudeReply:`);
+/// dictation works in it like in any text field.
+pub fn reply_field(tag: isize, placeholder: &str, delegate: &Delegate, mtm: MainThreadMarker) -> Retained<NSTextField> {
+    let f = NSTextField::initWithFrame(NSTextField::alloc(mtm), NSRect::new(NSPoint::new(0.0, BUTTON_Y), NSSize::new(100.0, BUTTON_H)));
+    f.setTag(tag);
+    f.setBezeled(false);
+    f.setBordered(false);
+    f.setDrawsBackground(false);
+    f.setEditable(true);
+    f.setSelectable(true);
+    f.setFocusRingType(NSFocusRingType::None);
+    f.setFont(Some(&NSFont::systemFontOfSize_weight(12.0, unsafe { NSFontWeightRegular })));
+    f.setTextColor(Some(&color([1.0, 1.0, 1.0], 0.95)));
+    f.setPlaceholderAttributedString(Some(&attributed(placeholder, 12.0, [0.85, 0.87, 0.9], 0.45)));
+    if let Some(cell) = f.cell() {
+        cell.setScrollable(true);
+        cell.setWraps(false);
+        cell.setUsesSingleLineMode(true);
+    }
+    unsafe {
+        f.setTarget(Some(delegate));
+        f.setAction(Some(sel!(claudeReply:)));
+    }
+    f
+}
+
+/// A small × in the top right corner that closes the card
+pub fn close_button(tag: isize, delegate: &Delegate, mtm: MainThreadMarker) -> Retained<NSButton> {
+    let b = unsafe {
+        NSButton::buttonWithTitle_target_action(&NSString::from_str("✕"), Some(delegate), Some(sel!(claudeCard:)), mtm)
+    };
+    b.setBordered(false);
+    b.setTag(tag);
+    b.setAttributedTitle(&attributed("✕", 10.0, [0.9, 0.9, 0.92], 0.55));
+    b.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(18.0, 18.0)));
+    b
+}
+
 /// Make the card's content view, `w` x `h`. `buttons` are already made by [`button`]; they go left
 /// to right along the bottom, and `right` (Open) goes on the right edge.
 #[allow(clippy::too_many_arguments)]
@@ -110,6 +160,8 @@ pub fn card_view(
     body_lines: isize,
     buttons: &[Retained<NSButton>],
     right: &Retained<NSButton>,
+    reply: Option<&Retained<NSTextField>>,
+    close: Option<&Retained<NSButton>>,
     mtm: MainThreadMarker,
 ) -> Retained<NSView> {
     let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(w, h));
@@ -149,9 +201,21 @@ pub fn card_view(
     body.setTextColor(Some(&color([0.85, 0.87, 0.9], 0.8)));
     body.setMaximumNumberOfLines(body_lines);
     body.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
-    let body_y = BUTTON_Y + BUTTON_H + 6.0;
+    let mut body_y = BUTTON_Y + BUTTON_H + 8.0;
+    if !text.context.is_empty() {
+        let ctx = label(&text.context, 11.0, unsafe { NSFontWeightRegular }, [0.85, 0.87, 0.9], 0.5, mtm);
+        ctx.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        ctx.setFrame(NSRect::new(NSPoint::new(PAD, body_y), NSSize::new(tw, CONTEXT_H)));
+        fx.addSubview(&ctx);
+        body_y += CONTEXT_H + 2.0;
+    }
     body.setFrame(NSRect::new(NSPoint::new(PAD, body_y), NSSize::new(tw, h - 48.0 - body_y)));
     fx.addSubview(&body);
+
+    if let Some(c) = close {
+        c.setFrame(NSRect::new(NSPoint::new(w - PAD - 12.0, h - 29.0), NSSize::new(18.0, 18.0)));
+        fx.addSubview(c);
+    }
 
     let mut x = PAD;
     for b in buttons {
@@ -163,6 +227,23 @@ pub fn card_view(
     let f = right.frame();
     right.setFrame(NSRect::new(NSPoint::new(w - PAD - f.size.width, BUTTON_Y), f.size));
     fx.addSubview(right);
+
+    // The reply box fills the bottom row up to Open, on a faint rounded field
+    if let Some(r) = reply {
+        let x0 = x;
+        let fw = w - PAD - f.size.width - 6.0 - x0;
+        let back = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::new(x0, BUTTON_Y), NSSize::new(fw, BUTTON_H)));
+        back.setWantsLayer(true);
+        if let Some(l) = back.layer() {
+            l.setCornerRadius(BUTTON_H / 2.0);
+            l.setBackgroundColor(Some(&color([1.0, 1.0, 1.0], 0.08).CGColor()));
+            l.setBorderWidth(1.0);
+            l.setBorderColor(Some(&color([1.0, 1.0, 1.0], 0.12).CGColor()));
+        }
+        fx.addSubview(&back);
+        r.setFrame(NSRect::new(NSPoint::new(x0 + 10.0, BUTTON_Y + 3.0), NSSize::new(fw - 20.0, BUTTON_H - 6.0)));
+        fx.addSubview(r);
+    }
 
     Retained::into_super(fx)
 }

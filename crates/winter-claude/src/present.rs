@@ -15,6 +15,8 @@ pub const CLAUDE_APP_BUNDLE: &str = "com.anthropic.claudefordesktop";
 pub struct CardText {
     pub title: String,
     pub body: String,
+    /// A dimmer line under the body: a little of what just happened. May be empty.
+    pub context: String,
 }
 
 /// The card for a permission request. `name` is the session's name ([`Session::name`]).
@@ -25,7 +27,7 @@ pub fn permission_card(p: &PendingRequest, name: &str) -> CardText {
     } else {
         format!("Claude wants to {verb}:\n{}", p.summary)
     };
-    CardText { title: name.to_string(), body }
+    CardText { title: name.to_string(), body, context: String::new() }
 }
 
 /// The card for a finished, failed or waiting session. `None` for states that get no card.
@@ -38,7 +40,7 @@ pub fn session_card(s: &Session) -> Option<CardText> {
         SessionState::WaitingInput => msg("Claude is waiting for you."),
         _ => return None,
     };
-    Some(CardText { title: s.name().to_string(), body })
+    Some(CardText { title: s.name().to_string(), body, context: s.context.clone() })
 }
 
 /// One line in the menu's Claude Sessions section
@@ -77,6 +79,37 @@ pub fn ghostty_focus_script(cwd: &str) -> String {
     )
 }
 
+/// Types `text` into the Ghostty terminal of the session in `cwd` and presses Return, as if pasted.
+/// Prefers a terminal Claude Code has titled (its titles start with ✳ or a spinner). Prints "none"
+/// when no terminal is in that folder.
+pub fn ghostty_reply_script(cwd: &str, text: &str) -> String {
+    let dir = applescript_string(cwd.trim_end_matches('/'));
+    let slash = applescript_string(&format!("{}/", cwd.trim_end_matches('/')));
+    let text = applescript_string_multiline(text);
+    format!(
+        "tell application \"Ghostty\"\n\
+         \tset found to every terminal whose working directory is {dir}\n\
+         \tif (count of found) is 0 then set found to every terminal whose working directory is {slash}\n\
+         \tif (count of found) is 0 then return \"none\"\n\
+         \tset t to item 1 of found\n\
+         \trepeat with x in found\n\
+         \t\tset n to name of x\n\
+         \t\tif n starts with \"✳\" or n contains \"Claude\" or (n is not \"\" and (id of character 1 of n) ≥ 10240 and (id of character 1 of n) ≤ 10495) then set t to x\n\
+         \tend repeat\n\
+         \tinput text {text} to t\n\
+         \tdelay 0.1\n\
+         \tsend key \"enter\" to t\n\
+         \treturn \"ok\"\n\
+         end tell"
+    )
+}
+
+/// AppleScript text for a string that may hold line breaks (kept, not turned into spaces)
+fn applescript_string_multiline(s: &str) -> String {
+    let parts: Vec<String> = s.split('\n').map(applescript_string).collect();
+    parts.join(" & linefeed & ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -88,10 +121,19 @@ mod tests {
             host: Host::ClaudeApp,
             activity: state,
             last_message: msg.into(),
+            context: String::new(),
+            asks: false,
             title: String::new(),
             updated: 0.0,
             pending: vec![],
         }
+    }
+
+    #[test]
+    fn reply_script_keeps_lines_and_quotes() {
+        let t = ghostty_reply_script("/Users/me/x/", "say \"hi\"\nthen go");
+        assert!(t.contains(r#"input text "say \"hi\"" & linefeed & "then go" to t"#), "{t}");
+        assert!(t.contains(r#"working directory is "/Users/me/x""#));
     }
 
     #[test]
