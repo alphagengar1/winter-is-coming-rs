@@ -42,6 +42,15 @@ pub enum StatusGlow {
     Done { since: f64 },
 }
 
+/// How bright bulb `index` is at `time`: each bulb drifts on its own between dim and full, a few
+/// times faster than the Swift app's barely visible shimmer, so the string clearly twinkles.
+/// Smooth noise, so nothing flashes or blinks in unison.
+fn twinkle(index: usize, time: f64) -> f64 {
+    // `lights::brightness` is 0.775...1.0; stretch it to 0.3...1.0
+    let n = (lights::brightness(index, time * 2.6) - 0.775) / 0.225;
+    0.3 + 0.7 * n.clamp(0.0, 1.0)
+}
+
 /// Seconds the bulbs blink after a session is done
 pub const DONE_BLINK: f64 = 4.0;
 /// Width of the strand shown for status while the lights are off (pt)
@@ -137,9 +146,15 @@ impl FestiveArt {
 
     /// Push this frame's festive sprites for one display. Allocates nothing.
     pub fn draw(&self, sink: &mut dyn SpriteSink, festive: &Festive, v: &DisplayView<'_>) {
+        self.draw_lights(sink, v);
+        self.draw_scene(sink, festive, v);
+    }
+
+    /// Everything [`draw`](Self::draw) pushes except the lights, for an app that draws the lights
+    /// into a sharper layer of their own with [`draw_lights`](Self::draw_lights).
+    pub fn draw_scene(&self, sink: &mut dyn SpriteSink, festive: &Festive, v: &DisplayView<'_>) {
         self.draw_frost(sink, v);
         self.draw_penguin(sink, festive, v);
-        self.draw_lights(sink, v);
         let s = v.settings;
         let alpha = festive.companion_alpha();
         if alpha > 0.01 {
@@ -283,7 +298,7 @@ impl FestiveArt {
                 Some((c, l)) => (c, l * s.light_brightness.max(1.0)),
                 None => {
                     let col = if s.lights == LightMode::Warm { WARM } else { MULTI[(i + seed_index) % MULTI.len()] };
-                    (col, lights::brightness(i + seed_index * 31, time) * s.light_brightness)
+                    (col, twinkle(i + seed_index * 31, time) * s.light_brightness)
                 }
             };
             match pass {
