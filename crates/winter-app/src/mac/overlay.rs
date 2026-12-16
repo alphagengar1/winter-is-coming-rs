@@ -119,7 +119,7 @@ pub struct Overlay {
 }
 
 /// Height below the menu bar that the lights (bulbs, sag and glow) can reach
-const STRIP_BELOW_MENU: f64 = 48.0;
+const STRIP_BELOW_MENU: f64 = 72.0;
 
 /// The lights band of a display, in global points
 pub fn strip_rect(display: Rect, top_inset: f64) -> Rect {

@@ -343,7 +343,7 @@ fn each_status_has_its_own_colour() {
 }
 
 #[test]
-fn status_halo_is_a_little_bigger_than_a_plain_twinkle() {
+fn status_halo_is_clearly_bigger_than_a_plain_twinkle() {
     let mut s = Sim::new();
     let mut sink = RecordingSink::default();
     let art = FestiveArt::register(&mut sink);
@@ -358,7 +358,8 @@ fn status_halo_is_a_little_bigger_than_a_plain_twinkle() {
     };
     let plain = biggest(StatusGlow::None);
     let done = biggest(StatusGlow::Done { since: s.time - 0.5 });
-    assert!(done > plain && done < plain + 6.0, "a calm halo: {plain} → {done}");
+    // The user asked for more glow on events: a wide bloom around every bulb
+    assert!(done >= plain * 2.0, "an event halo stands out: {plain} → {done}");
     assert!(biggest(StatusGlow::Waiting) > plain);
 }
 
