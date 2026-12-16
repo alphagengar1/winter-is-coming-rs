@@ -18,7 +18,7 @@ use objc2_service_management::{SMAppService, SMAppServiceStatus};
 use winter_audio::BellAudio;
 use winter_core::{AppSettings, AtmosEvent, BellEvent, CursorPreset, DisplayInfo, LightMode, SnowPreset, Theme, TrailStyle};
 use winter_festive::{DisplayView, FestiveArt};
-use winter_platform::{displays_into, mac::displays::screen_for, DockTracker, SystemEvent};
+use winter_platform::{displays_into, mac::displays::screen_for, DockTracker, SuspendReasons, SystemEvent};
 use winter_play::PlayArt;
 use winter_render::Gpu;
 
@@ -208,8 +208,7 @@ impl App {
         self.sync_screens();
         self.apply();
         self.setup_menu();
-        // A smoke run is a measurement: it draws even behind a locked screen, as the Swift app did
-        self.suspended = self.launch.smoke.is_none() && !self.host.events.suspended().is_empty();
+        self.suspended = self.system_suspended();
 
         // Stop rendering and sound while nobody can see it; follow display changes
         self.host.events.set_handler(|e| {
@@ -339,6 +338,7 @@ impl App {
 
     fn periodic(&mut self) {
         self.check_auto_pause();
+        self.refresh_suspended();
         // A display change that arrived while the app was busy
         if self.host.events.displays_generation() != self.displays_generation {
             self.sync_screens();
@@ -351,16 +351,33 @@ impl App {
         }
     }
 
+    /// Why the system stops drawing right now. The screen-lock part is read from the session itself:
+    /// AppKit holds back distributed notifications (where lock and unlock arrive) while a menu-bar
+    /// app is inactive, so an unlock could go unnoticed and the snow would never come back.
+    fn system_suspended(&self) -> bool {
+        if self.launch.smoke.is_some() {
+            return false; // a smoke run is a measurement and draws regardless
+        }
+        let mut r = self.host.events.suspended();
+        r.remove(SuspendReasons::LOCK);
+        if screen_locked() {
+            r.insert(SuspendReasons::LOCK);
+        }
+        !r.is_empty()
+    }
+
+    fn refresh_suspended(&mut self) {
+        let s = self.system_suspended();
+        if s != self.suspended {
+            self.suspended = s;
+            self.update_running();
+        }
+    }
+
     fn system_event(&mut self, e: SystemEvent) {
         match e {
             SystemEvent::DisplaysChanged => self.sync_screens(),
-            SystemEvent::SuspendChanged(reasons) => {
-                let s = self.launch.smoke.is_none() && !reasons.is_empty();
-                if s != self.suspended {
-                    self.suspended = s;
-                    self.update_running();
-                }
-            }
+            SystemEvent::SuspendChanged(_) => self.refresh_suspended(),
             SystemEvent::AccessibilityChanged => self.model.refresh_environment(&mut self.host),
             SystemEvent::SpaceChanged => {}
         }
@@ -687,4 +704,17 @@ pub fn render_scale(backing: f64) -> f64 {
 pub fn snapshot_unsupported() -> i32 {
     eprintln!("snapshot: not available in the Rust build yet (the renderer draws only to on-screen layers)");
     2
+}
+
+/// True while the login session's screen is locked
+fn screen_locked() -> bool {
+    use objc2_core_foundation::{CFBoolean, CFString, CFType};
+    let Some(dict) = objc2_core_graphics::CGSessionCopyCurrentDictionary() else { return false };
+    let key = CFString::from_static_str("CGSSessionScreenIsLocked");
+    let v = unsafe { dict.value((&*key as *const CFString).cast()) };
+    if v.is_null() {
+        return false;
+    }
+    let v: &CFType = unsafe { &*v.cast() };
+    v.downcast_ref::<CFBoolean>().is_some_and(|b| b.as_bool())
 }
