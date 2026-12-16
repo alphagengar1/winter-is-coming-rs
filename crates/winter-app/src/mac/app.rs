@@ -1,0 +1,690 @@
+//! App state and behaviour (`AppDelegate.swift`, `OverlayController.swift`, the frame half of
+//! `SnowScene.swift`).
+
+use std::path::PathBuf;
+use std::ptr::NonNull;
+use std::time::Instant;
+
+use block2::RcBlock;
+use objc2::rc::Retained;
+use objc2::runtime::AnyObject;
+use objc2::{sel, MainThreadMarker, MainThreadOnly};
+use objc2_app_kit::{
+    NSAlert, NSApplication, NSControlStateValueOff, NSControlStateValueOn, NSImage, NSMenu, NSMenuItem, NSStatusBar,
+    NSStatusItem, NSVariableStatusItemLength, NSWindow,
+};
+use objc2_foundation::{NSProcessInfo, NSString, NSTimer};
+use objc2_service_management::{SMAppService, SMAppServiceStatus};
+use winter_audio::BellAudio;
+use winter_core::{AppSettings, AtmosEvent, BellEvent, CursorPreset, DisplayInfo, LightMode, SnowPreset, Theme, TrailStyle};
+use winter_festive::{DisplayView, FestiveArt};
+use winter_platform::{displays_into, mac::displays::screen_for, DockTracker, SystemEvent};
+use winter_play::PlayArt;
+use winter_render::Gpu;
+
+use super::delegate::Delegate;
+use super::host::SystemHost;
+use super::overlay::{MouseKind, Overlay};
+use super::prefs::Preferences;
+use super::{with_app, Launch};
+use crate::model::{AudioOut, SnowModel};
+
+/// What a menu item does, packed into its tag
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuAction {
+    TogglePause,
+    Theme(usize),
+    Weather(usize),
+    Companion(usize),
+    Trail(usize),
+    Lights(usize),
+    ToggleBells,
+    ToggleMute,
+    FlySanta,
+    ShowEvent,
+    TogglePlay,
+    ClearSnow,
+    Preferences,
+    Quit,
+    None,
+}
+
+impl MenuAction {
+    pub fn encode(self) -> isize {
+        match self {
+            MenuAction::TogglePause => 1,
+            MenuAction::Theme(i) => 100 + i as isize,
+            MenuAction::Weather(i) => 200 + i as isize,
+            MenuAction::Companion(i) => 300 + i as isize,
+            MenuAction::Trail(i) => 400 + i as isize,
+            MenuAction::Lights(i) => 500 + i as isize,
+            MenuAction::ToggleBells => 2,
+            MenuAction::ToggleMute => 3,
+            MenuAction::FlySanta => 4,
+            MenuAction::ShowEvent => 5,
+            MenuAction::TogglePlay => 6,
+            MenuAction::ClearSnow => 7,
+            MenuAction::Preferences => 8,
+            MenuAction::Quit => 9,
+            MenuAction::None => 0,
+        }
+    }
+
+    pub fn decode(tag: isize) -> Self {
+        let i = (tag % 100) as usize;
+        match tag {
+            1 => MenuAction::TogglePause,
+            2 => MenuAction::ToggleBells,
+            3 => MenuAction::ToggleMute,
+            4 => MenuAction::FlySanta,
+            5 => MenuAction::ShowEvent,
+            6 => MenuAction::TogglePlay,
+            7 => MenuAction::ClearSnow,
+            8 => MenuAction::Preferences,
+            9 => MenuAction::Quit,
+            100..=199 => MenuAction::Theme(i),
+            200..=299 => MenuAction::Weather(i),
+            300..=399 => MenuAction::Companion(i),
+            400..=499 => MenuAction::Trail(i),
+            500..=599 => MenuAction::Lights(i),
+            _ => MenuAction::None,
+        }
+    }
+}
+
+struct Audio<'a>(&'a mut BellAudio);
+
+impl AudioOut for Audio<'_> {
+    fn update(&mut self, dt: f64, shimmer_gain: f64, event: Option<BellEvent>, wind: f64) {
+        self.0.update(dt, shimmer_gain, event, wind);
+    }
+    fn running(&self) -> bool {
+        self.0.running()
+    }
+}
+
+extern "C" {
+    fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+}
+
+pub struct App {
+    mtm: MainThreadMarker,
+    delegate: Retained<Delegate>,
+    launch: Launch,
+    pub settings: AppSettings,
+    settings_path: Option<PathBuf>,
+    pub model: SnowModel,
+    host: SystemHost,
+    audio: BellAudio,
+    gpu: Gpu,
+    overlays: Vec<Overlay>,
+    festive_art: Option<FestiveArt>,
+    play_art: Option<PlayArt>,
+    status_item: Option<Retained<NSStatusItem>>,
+    prefs: Option<Preferences>,
+    timers: Vec<Retained<NSTimer>>,
+    display_buf: Vec<DisplayInfo>,
+    displays_generation: u64,
+    /// Paused from the menu: overlays are taken off screen
+    paused: bool,
+    /// Paused by the power settings (on battery, Low Power Mode)
+    auto_paused: bool,
+    /// Rendering stopped by the system (display asleep, screen locked, user switched)
+    suspended: bool,
+    event_cursor: usize,
+    last_play_now: f64,
+    started: Instant,
+    trimmed_heap: bool,
+}
+
+/// `~/Library/Application Support/WinterIsComing/settings.v3.json`
+fn settings_path() -> PathBuf {
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/tmp"));
+    home.join("Library/Application Support/WinterIsComing").join(AppSettings::FILE_NAME)
+}
+
+/// Window corners are rounder from macOS 26 on. The radius is not available from the system, so this is
+/// the standard window's value; the snow line follows it.
+fn corner_radius() -> f64 {
+    let v = NSProcessInfo::processInfo().operatingSystemVersion();
+    if v.majorVersion >= 26 { 16.0 } else { 10.0 }
+}
+
+impl App {
+    pub fn launch(mtm: MainThreadMarker, delegate: Retained<Delegate>, launch: Launch) -> Self {
+        let (mut settings, settings_path) = match launch.smoke {
+            Some(_) => (AppSettings::default(), None),
+            None => {
+                let p = settings_path();
+                (AppSettings::load(&p), Some(p))
+            }
+        };
+        if let Some(p) = launch.smoke_preset {
+            settings.companion = p;
+        }
+        let mut host = SystemHost::new(mtm);
+        let mut displays = Vec::new();
+        displays_into(mtm, &mut displays);
+        let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(1);
+        let model = SnowModel::new(&displays, &mut host, settings.weather, seed, corner_radius());
+        let gpu = match Gpu::new() {
+            Ok(g) => g,
+            Err(e) => {
+                eprintln!("WinterIsComing: Metal is not available: {e}");
+                std::process::exit(1);
+            }
+        };
+        let displays_generation = host.events.displays_generation();
+        App {
+            mtm,
+            delegate,
+            launch,
+            settings,
+            settings_path,
+            model,
+            host,
+            audio: BellAudio::new(),
+            gpu,
+            overlays: Vec::new(),
+            festive_art: None,
+            play_art: None,
+            status_item: None,
+            prefs: None,
+            timers: Vec::new(),
+            display_buf: displays,
+            displays_generation,
+            paused: false,
+            auto_paused: false,
+            suspended: false,
+            event_cursor: 0,
+            last_play_now: 0.0,
+            started: Instant::now(),
+            trimmed_heap: false,
+        }
+    }
+
+    /// Second half of launch, once the state is installed (timers and handlers call back into it)
+    pub fn after_launch(&mut self) {
+        self.sync_screens();
+        self.apply();
+        self.setup_menu();
+        // A smoke run is a measurement: it draws even behind a locked screen, as the Swift app did
+        self.suspended = self.launch.smoke.is_none() && !self.host.events.suspended().is_empty();
+
+        // Stop rendering and sound while nobody can see it; follow display changes
+        self.host.events.set_handler(|e| {
+            with_app(|a| a.system_event(e));
+        });
+
+        // Automatic pausing (battery, Low Power Mode) is checked every few seconds, also while paused
+        let block = RcBlock::new(|_t: NonNull<NSTimer>| {
+            with_app(|a| a.periodic());
+        });
+        let t = unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(5.0, true, &block) };
+        t.setTolerance(2.0);
+        self.timers.push(t);
+        self.check_auto_pause();
+        self.update_running();
+
+        if let Some(seconds) = self.launch.smoke {
+            let block = RcBlock::new(|_t: NonNull<NSTimer>| {
+                with_app(|a| a.smoke_report());
+                let mtm = MainThreadMarker::new().expect("main thread");
+                NSApplication::sharedApplication(mtm).terminate(None);
+            });
+            let t = unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(seconds, false, &block) };
+            self.timers.push(t);
+        }
+    }
+
+    pub fn shutdown(&mut self) {
+        for t in self.timers.drain(..) {
+            t.invalidate();
+        }
+        self.audio.stop();
+        self.save();
+        for o in self.overlays.drain(..) {
+            o.close();
+        }
+    }
+
+    fn smoke_report(&mut self) {
+        let seconds = self.launch.smoke.unwrap_or(1.0);
+        println!("smoke: {}", self.model.performance_report());
+        println!(
+            "smoke: {:.1} model frames/s, {} windows tracked, snow {:.0} px², click-through {}, {:.0} s",
+            self.model.stats.frames as f64 / seconds,
+            self.model.surfaces.window_count(),
+            self.model.surfaces.total_area(),
+            if self.overlays.iter().all(|o| !o.capture) { "yes" } else { "NO" },
+            self.started.elapsed().as_secs_f64()
+        );
+        if self.hidden() || self.suspended {
+            println!(
+                "smoke: not drawing (paused {}, auto-paused {}, suspended {:?})",
+                self.paused,
+                self.auto_paused,
+                self.host.events.suspended()
+            );
+        }
+    }
+
+    fn save(&self) {
+        if let Some(p) = &self.settings_path {
+            if let Err(e) = self.settings.save(p) {
+                eprintln!("WinterIsComing: could not save settings: {e}");
+            }
+        }
+    }
+
+    /// Every change is saved at once and pushed into the running app
+    pub fn set_settings(&mut self, s: AppSettings) {
+        self.settings = s.clamped();
+        self.save();
+        self.apply();
+    }
+
+    /// Push every setting into the running app
+    fn apply(&mut self) {
+        let s = self.settings.clone();
+        self.model.apply(&s);
+        // Mute and switching sound off stop the engine at once
+        let (bells, ambience) = self.audio.apply_settings(&s);
+        if !bells && !ambience {
+            self.audio.stop();
+        }
+        self.model.refresh_environment(&mut self.host);
+        self.check_auto_pause();
+        self.refresh_preferences();
+    }
+
+    // MARK: Pausing
+
+    fn hidden(&self) -> bool {
+        self.paused || self.auto_paused
+    }
+
+    /// Show or hide the overlays and start or stop their display links to match the state
+    fn update_running(&mut self) {
+        let visible = !self.hidden();
+        let running = visible && !self.suspended;
+        for o in &mut self.overlays {
+            o.order(visible);
+            o.set_running(running);
+            if !running {
+                // Nothing is drawn: give back drawables and buffers
+                o.renderer.release();
+            }
+        }
+        if !running {
+            self.audio.stop();
+            self.model.reset_clock();
+            self.last_play_now = 0.0;
+        }
+    }
+
+    fn set_paused(&mut self, p: bool) {
+        self.paused = p;
+        self.update_running();
+    }
+
+    fn check_auto_pause(&mut self) {
+        let p = winter_platform::read_power(self.host.events.suspended());
+        let pause = p.auto_pause(self.settings.pause_on_battery, self.settings.pause_on_low_power);
+        if pause != self.auto_paused {
+            self.auto_paused = pause;
+            self.update_running();
+        }
+    }
+
+    fn periodic(&mut self) {
+        self.check_auto_pause();
+        // A display change that arrived while the app was busy
+        if self.host.events.displays_generation() != self.displays_generation {
+            self.sync_screens();
+        }
+        // Launch work (shader compile, drawing the festive art) leaves freed heap pages behind;
+        // give them back to the system once that is over
+        if !self.trimmed_heap {
+            self.trimmed_heap = true;
+            unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+        }
+    }
+
+    fn system_event(&mut self, e: SystemEvent) {
+        match e {
+            SystemEvent::DisplaysChanged => self.sync_screens(),
+            SystemEvent::SuspendChanged(reasons) => {
+                let s = self.launch.smoke.is_none() && !reasons.is_empty();
+                if s != self.suspended {
+                    self.suspended = s;
+                    self.update_running();
+                }
+            }
+            SystemEvent::AccessibilityChanged => self.model.refresh_environment(&mut self.host),
+            SystemEvent::SpaceChanged => {}
+        }
+    }
+
+    // MARK: Displays
+
+    /// Displays were connected, disconnected, rearranged or changed resolution or scaling
+    fn sync_screens(&mut self) {
+        self.displays_generation = self.host.events.displays_generation();
+        displays_into(self.mtm, &mut self.display_buf);
+        self.model.set_displays(&self.display_buf);
+        let list = std::mem::take(&mut self.display_buf);
+        let mut keep = Vec::with_capacity(list.len());
+        for o in self.overlays.drain(..) {
+            if list.iter().any(|d| d.id == o.id) {
+                keep.push(o);
+            } else {
+                o.close();
+            }
+        }
+        for d in &list {
+            let Some(screen) = screen_for(self.mtm, d.id) else { continue };
+            let scale = render_scale(screen.backingScaleFactor());
+            match keep.iter_mut().find(|o| o.id == d.id) {
+                Some(o) => {
+                    if o.rect != d.rect {
+                        o.set_frame(d.rect, &screen, scale);
+                    }
+                }
+                None => keep.push(Overlay::new(self.mtm, &self.gpu, d.id, d.rect, &screen, scale)),
+            }
+        }
+        self.overlays = keep;
+        self.display_buf = list;
+        self.update_running();
+    }
+
+    // MARK: Frame loop
+
+    /// One display-link tick for display `id` at host time `now` (seconds)
+    pub fn frame(&mut self, id: i64, now: f64) {
+        if self.hidden() || self.suspended {
+            return;
+        }
+        // Whichever display ticks first advances the shared model
+        let mut audio = Audio(&mut self.audio);
+        self.model.advance_to(now, &mut self.host, Some(&mut audio));
+        if now > self.last_play_now {
+            let dt = if self.last_play_now == 0.0 { 0.0 } else { (now - self.last_play_now).min(0.1) };
+            self.last_play_now = now;
+            self.model.step_play(dt);
+        }
+
+        let Some(o) = self.overlays.iter_mut().find(|o| o.id == id) else { return };
+        let model = &mut self.model;
+        let light = model.light_background();
+        // Only the drawing counts as render time (the model step is measured on its own)
+        let t0 = Instant::now();
+        let mut f = o.renderer.begin(&mut self.gpu);
+        let festive_art = *self.festive_art.get_or_insert_with(|| FestiveArt::register(&mut f));
+        let play_art = self.play_art.get_or_insert_with(|| PlayArt::register(&mut f));
+        if let Some(d) = model.display(id) {
+            f.flakes(d.flakes.flakes(), light);
+        }
+        f.powder(model.powder.grains(), light);
+        f.piles(&model.surfaces, light);
+        let view = DisplayView {
+            display_id: id,
+            display: o.rect,
+            top_inset: o.top_inset,
+            time: model.time(),
+            settings: model.settings(),
+            surfaces: &model.surfaces,
+            wind: &model.wind,
+        };
+        festive_art.draw(&mut f, &model.festive, &view);
+        let cursor = (model.cursor.x, model.cursor.y);
+        let mut wants_mouse = false;
+        if let Some(d) = model.display_mut(id) {
+            if d.play.is_active() {
+                d.play.draw(play_art, &mut f);
+            }
+            wants_mouse = d.play.wants_mouse(cursor);
+        }
+        f.finish();
+        // Play Mode: catch clicks only over a snowball
+        o.set_capture(wants_mouse);
+        // The user's frame-rate limit, halved while the system is short of power or running hot
+        o.set_fps(model.target_fps());
+        model.add_sync_time(t0.elapsed().as_nanos() as u64);
+    }
+
+    pub fn mouse(&mut self, id: i64, kind: MouseKind) {
+        let Some(mtm) = MainThreadMarker::new() else { return };
+        let _ = mtm;
+        let p = objc2_app_kit::NSEvent::mouseLocation();
+        let Some(d) = self.model.display_mut(id) else { return };
+        match kind {
+            MouseKind::Down => d.play.mouse_down((p.x, p.y)),
+            MouseKind::Dragged => d.play.mouse_dragged((p.x, p.y)),
+            MouseKind::Up => d.play.mouse_up(),
+        }
+    }
+
+    // MARK: Menu
+
+    fn setup_menu(&mut self) {
+        let bar = NSStatusBar::systemStatusBar();
+        let item = bar.statusItemWithLength(NSVariableStatusItemLength);
+        if let Some(button) = item.button(self.mtm) {
+            let name = NSString::from_str("snowflake");
+            let desc = NSString::from_str("WinterIsComing");
+            match NSImage::imageWithSystemSymbolName_accessibilityDescription(&name, Some(&desc)) {
+                Some(image) => {
+                    image.setTemplate(true);
+                    button.setImage(Some(&image));
+                }
+                None => button.setTitle(&NSString::from_str("❄︎")),
+            }
+        }
+        let menu = NSMenu::new(self.mtm);
+        menu.setDelegate(Some(objc2::runtime::ProtocolObject::from_ref(&*self.delegate)));
+        item.setMenu(Some(&menu));
+        self.status_item = Some(item);
+    }
+
+    fn item(&self, title: &str, action: MenuAction, key: &str, on: bool) -> Retained<NSMenuItem> {
+        let it = unsafe {
+            NSMenuItem::initWithTitle_action_keyEquivalent(
+                NSMenuItem::alloc(self.mtm),
+                &NSString::from_str(title),
+                Some(sel!(menuAction:)),
+                &NSString::from_str(key),
+            )
+        };
+        unsafe { it.setTarget(Some(&self.delegate)) };
+        it.setTag(action.encode());
+        it.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
+        it
+    }
+
+    fn submenu(&self, title: &str, items: Vec<Retained<NSMenuItem>>) -> Retained<NSMenuItem> {
+        let parent = self.item(title, MenuAction::None, "", false);
+        unsafe { parent.setAction(None) };
+        let sub = NSMenu::new(self.mtm);
+        for i in &items {
+            sub.addItem(i);
+        }
+        parent.setSubmenu(Some(&sub));
+        parent
+    }
+
+    /// Rebuilt each time the menu opens, so it always shows the current settings
+    pub fn fill_menu(&mut self, menu: &NSMenu) {
+        menu.removeAllItems();
+        let s = self.settings.clone();
+        let sep = || NSMenuItem::separatorItem(self.mtm);
+
+        menu.addItem(&self.item(if self.paused { "Resume Snow" } else { "Pause Snow" }, MenuAction::TogglePause, "p", false));
+        if self.auto_paused {
+            let note = self.item("Paused automatically (power settings)", MenuAction::None, "", false);
+            unsafe { note.setAction(None) };
+            note.setEnabled(false);
+            menu.addItem(&note);
+        }
+        menu.addItem(&sep());
+        let themes = Theme::ALL.iter().enumerate().map(|(i, t)| self.item(t.display_name(), MenuAction::Theme(i), "", false)).collect();
+        menu.addItem(&self.submenu("Theme", themes));
+        for (i, p) in SnowPreset::ALL.iter().enumerate() {
+            menu.addItem(&self.item(p.display_name(), MenuAction::Weather(i), "", *p == s.weather));
+        }
+        menu.addItem(&sep());
+        let companions = CursorPreset::ALL
+            .iter()
+            .enumerate()
+            .map(|(i, p)| self.item(p.display_name(), MenuAction::Companion(i), "", *p == s.companion))
+            .collect();
+        menu.addItem(&self.submenu("Cursor Effect", companions));
+        let trails = TrailStyle::ALL
+            .iter()
+            .enumerate()
+            .map(|(i, t)| self.item(t.display_name(), MenuAction::Trail(i), "", *t == s.trail))
+            .collect();
+        menu.addItem(&self.submenu("Cursor Trail", trails));
+        let lights = LightMode::ALL
+            .iter()
+            .enumerate()
+            .map(|(i, m)| self.item(m.display_name(), MenuAction::Lights(i), "", *m == s.lights))
+            .collect();
+        menu.addItem(&self.submenu("Christmas Lights", lights));
+        menu.addItem(&self.item("Sleigh Bells", MenuAction::ToggleBells, "", s.bells));
+        menu.addItem(&self.item("Mute All Sound", MenuAction::ToggleMute, "m", s.muted));
+        menu.addItem(&sep());
+        menu.addItem(&self.item("Fly Santa Now", MenuAction::FlySanta, "", false));
+        menu.addItem(&self.item("Show an Event Now", MenuAction::ShowEvent, "", false));
+        menu.addItem(&self.item("Play Mode (Snowballs)", MenuAction::TogglePlay, "", self.model.play_mode()));
+        menu.addItem(&self.item("Clear Snow", MenuAction::ClearSnow, "c", false));
+        menu.addItem(&sep());
+        menu.addItem(&self.item("Preferences…", MenuAction::Preferences, ",", false));
+        menu.addItem(&self.item("Quit WinterIsComing", MenuAction::Quit, "q", false));
+    }
+
+    pub fn menu_action(&mut self, action: MenuAction) {
+        let mut s = self.settings.clone();
+        match action {
+            MenuAction::TogglePause => {
+                self.set_paused(!self.paused);
+                return;
+            }
+            MenuAction::Theme(i) => s = Theme::ALL[i.min(Theme::ALL.len() - 1)].apply(&s),
+            MenuAction::Weather(i) => s.weather = SnowPreset::ALL[i.min(SnowPreset::ALL.len() - 1)],
+            MenuAction::Companion(i) => s.companion = CursorPreset::ALL[i.min(CursorPreset::ALL.len() - 1)],
+            MenuAction::Trail(i) => s.trail = TrailStyle::ALL[i.min(TrailStyle::ALL.len() - 1)],
+            MenuAction::Lights(i) => s.lights = LightMode::ALL[i.min(LightMode::ALL.len() - 1)],
+            MenuAction::ToggleBells => s.bells = !s.bells,
+            MenuAction::ToggleMute => s.muted = !s.muted,
+            MenuAction::FlySanta => {
+                self.fly_santa_now();
+                return;
+            }
+            MenuAction::ShowEvent => {
+                self.show_event_now();
+                return;
+            }
+            MenuAction::TogglePlay => {
+                let on = !self.model.play_mode();
+                self.model.set_play_mode(on);
+                return;
+            }
+            MenuAction::ClearSnow => {
+                self.model.clear_all();
+                return;
+            }
+            MenuAction::Preferences => {
+                if self.prefs.is_none() {
+                    self.prefs = Some(Preferences::new(self.mtm, &self.delegate));
+                }
+                self.refresh_preferences();
+                return;
+            }
+            MenuAction::Quit => {
+                NSApplication::sharedApplication(self.mtm).terminate(None);
+                return;
+            }
+            MenuAction::None => return,
+        }
+        self.set_settings(s);
+    }
+
+    pub fn fly_santa_now(&mut self) {
+        self.model.start_flyover();
+    }
+
+    /// Cycles through the atmospheric events, for seeing how each looks
+    pub fn show_event_now(&mut self) {
+        let e = AtmosEvent::ALL[self.event_cursor % AtmosEvent::ALL.len()];
+        self.model.trigger(e);
+        self.event_cursor += 1;
+    }
+
+    // MARK: Preferences
+
+    pub fn preferences_window(&self) -> Option<Retained<NSWindow>> {
+        self.prefs.as_ref().map(|p| p.window.clone())
+    }
+
+    pub fn refresh_preferences(&mut self) {
+        if let Some(p) = &self.prefs {
+            p.refresh(&self.settings, self.launch_at_login(), DockTracker::has_access());
+        }
+    }
+
+    /// A Preferences control changed. Returns an alert to show when something failed.
+    pub fn pref_changed(&mut self, tag: isize, sender: &AnyObject) -> Option<Retained<NSAlert>> {
+        let Some(p) = &self.prefs else { return None };
+        match p.read(tag, sender, &self.settings) {
+            super::prefs::Change::Settings(s) => self.set_settings(s),
+            super::prefs::Change::LaunchAtLogin(on) => {
+                if let Err(msg) = self.set_launch_at_login(on) {
+                    let alert = NSAlert::new(self.mtm);
+                    alert.setMessageText(&NSString::from_str("Could not change Launch at Login"));
+                    alert.setInformativeText(&NSString::from_str(&format!(
+                        "{msg}\n\nMove WinterIsComing.app to the Applications folder and try again, or check System Settings → General → Login Items."
+                    )));
+                    return Some(alert);
+                }
+                self.refresh_preferences();
+            }
+            super::prefs::Change::DockAccess => DockTracker::request_access(),
+            super::prefs::Change::FlySanta => self.fly_santa_now(),
+            super::prefs::Change::ShowEvent => self.show_event_now(),
+            super::prefs::Change::None => {}
+        }
+        None
+    }
+
+    // MARK: Launch at login
+
+    /// Only an app bundle can be registered; running from the build folder it is unavailable
+    pub fn can_launch_at_login() -> bool {
+        let url = objc2_foundation::NSBundle::mainBundle().bundleURL();
+        url.pathExtension().map(|e| e.to_string() == "app").unwrap_or(false)
+    }
+
+    fn launch_at_login(&self) -> bool {
+        Self::can_launch_at_login() && unsafe { SMAppService::mainAppService().status() } == SMAppServiceStatus::Enabled
+    }
+
+    fn set_launch_at_login(&mut self, on: bool) -> Result<(), String> {
+        let service = unsafe { SMAppService::mainAppService() };
+        let r = unsafe { if on { service.registerAndReturnError() } else { service.unregisterAndReturnError() } };
+        r.map_err(|e| e.localizedDescription().to_string())
+    }
+}
+
+/// Backing scale for the overlays' Metal drawables. Snow is soft and small, so it is drawn at one pixel
+/// per point and the window server scales it up: a quarter of the memory of a Retina-sized drawable.
+/// `WINTER_RETINA=1` draws at the display's full scale instead.
+pub fn render_scale(backing: f64) -> f64 {
+    if std::env::var_os("WINTER_RETINA").is_some() { backing } else { 1.0 }
+}
+
+pub fn snapshot_unsupported() -> i32 {
+    eprintln!("snapshot: not available in the Rust build yet (the renderer draws only to on-screen layers)");
+    2
+}

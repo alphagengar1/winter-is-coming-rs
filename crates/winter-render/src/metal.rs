@@ -290,8 +290,10 @@ impl DisplayRenderer {
         layer.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
         layer.setFramebufferOnly(true);
         layer.setOpaque(false);
-        // Two drawables, not three: each is a full-display surface (59 MB on a 5K display)
-        layer.setMaximumDrawableCount(2);
+        // Three drawables: each is a full-display surface (7.6 MB for a 1710x1112 point display at
+        // 1x), but with two the window server still holds the previous one at the next display-link
+        // tick, so `nextDrawable` blocks the main thread for a whole frame and the rate halves.
+        layer.setMaximumDrawableCount(3);
         let mut r = Self {
             layer,
             view,

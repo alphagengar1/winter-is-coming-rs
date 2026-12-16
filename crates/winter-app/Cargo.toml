@@ -1,6 +1,7 @@
 [package]
 name = "winter-app"
 version = "0.1.0"
+description = "WinterIsComing app shell: menu bar, overlays, frame loop, preferences, bundle."
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
@@ -11,3 +12,18 @@ path = "src/main.rs"
 
 [dependencies]
 winter-core.workspace = true
+winter-platform.workspace = true
+winter-render.workspace = true
+winter-audio.workspace = true
+winter-festive.workspace = true
+winter-play.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.3"
+block2 = "0.6.2"
+objc2-foundation = "0.3.2"
+objc2-app-kit = "0.3.2"
+objc2-quartz-core = "0.3.2"
+objc2-core-foundation = "0.3.2"
+objc2-core-graphics = "0.3.2"
+objc2-service-management = "0.3.2"

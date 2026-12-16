@@ -1,0 +1,207 @@
+//! The real system behind [`Host`]: window server, Dock, cursor, power and appearance, all read through
+//! `winter-platform`.
+
+use std::ffi::c_void;
+use std::sync::{Arc, Condvar, Mutex};
+
+use objc2::MainThreadMarker;
+use objc2_core_foundation::{CFDictionary, CFNumber, CFString, CFType, CGRect};
+use objc2_core_graphics::{
+    kCGNullWindowID, kCGWindowAlpha, kCGWindowBounds, kCGWindowLayer, kCGWindowNumber, kCGWindowOwnerPID,
+    CGDisplayBounds, CGMainDisplayID, CGRectMakeWithDictionaryRepresentation, CGWindowListCopyWindowInfo,
+    CGWindowListOption,
+};
+use objc2_app_kit::{NSAppearanceNameAqua, NSAppearanceNameDarkAqua, NSApplication, NSEvent};
+use objc2_core_graphics::{CGEventSource, CGEventSourceStateID, CGEventType};
+use objc2_foundation::NSArray;
+use winter_core::{DisplayInfo, Rect, VanishDecision, WindowInfo};
+use winter_platform::{read_power, DockTracker, RawWindow, SystemEvents, SystemWindowSource, WindowList, WindowSource};
+
+use crate::model::{Environment, Host};
+
+pub struct SystemHost {
+    mtm: MainThreadMarker,
+    pub events: SystemEvents,
+    source: SystemWindowSource,
+    reader: WindowReader,
+    pub dock: DockTracker,
+}
+
+impl SystemHost {
+    pub fn new(mtm: MainThreadMarker) -> Self {
+        let events = SystemEvents::new(mtm);
+        let source = SystemWindowSource::new(&events);
+        // Never ask for Accessibility at launch: Dock snow is optional and asked for from Preferences
+        let dock = DockTracker::new(false);
+        Self { mtm, events, source, reader: WindowReader::spawn(), dock }
+    }
+}
+
+/// Light or dark menu bar and windows
+pub fn light_appearance(mtm: MainThreadMarker) -> bool {
+    let app = NSApplication::sharedApplication(mtm);
+    let names = unsafe { NSArray::from_slice(&[NSAppearanceNameDarkAqua, NSAppearanceNameAqua]) };
+    let best = app.effectiveAppearance().bestMatchFromAppearancesWithNames(&names);
+    match best {
+        Some(n) => !n.isEqualToString(unsafe { NSAppearanceNameDarkAqua }),
+        None => false,
+    }
+}
+
+impl Host for SystemHost {
+    fn windows(&mut self, out: &mut Vec<WindowInfo>) {
+        self.reader.latest(out);
+    }
+
+    fn classify(&mut self, id: i64, elapsed: f64) -> VanishDecision {
+        self.source.classify(id, elapsed)
+    }
+
+    fn window_exists(&mut self, id: i64) -> bool {
+        self.source.still_exists(id)
+    }
+
+    fn dock_rect(&mut self, displays: &[DisplayInfo]) -> Option<Rect> {
+        self.dock.snow_rect(self.mtm, displays)
+    }
+
+    fn cursor(&mut self) -> (f64, f64) {
+        let p = NSEvent::mouseLocation();
+        (p.x, p.y)
+    }
+
+    fn mouse_down(&mut self) -> bool {
+        NSEvent::pressedMouseButtons() != 0
+    }
+
+    fn typing(&mut self) -> bool {
+        CGEventSource::seconds_since_last_event_type(CGEventSourceStateID::CombinedSessionState, CGEventType::KeyDown) < 1.2
+    }
+
+    fn environment(&mut self) -> Environment {
+        let p = read_power(self.events.suspended());
+        Environment {
+            light_background: light_appearance(self.mtm),
+            reduce_motion: p.reduce_motion,
+            low_power: p.low_power_mode,
+            thermal_pressure: p.thermal_pressure(),
+            on_battery: p.on_battery,
+        }
+    }
+}
+
+/// Reads the window list on its own thread. Asking the window server for it takes from under a
+/// millisecond to over 10 ms depending on what the server is doing, and that wait must not hold up
+/// a frame. Each request returns the list from the previous request (one poll interval old, a frame
+/// while a window is dragged) and starts a new read.
+struct WindowReader {
+    shared: Arc<(Mutex<ReaderState>, Condvar)>,
+    have_result: bool,
+}
+
+#[derive(Default)]
+struct ReaderState {
+    requested: bool,
+    fresh: bool,
+    windows: Vec<WindowInfo>,
+}
+
+impl WindowReader {
+    fn spawn() -> Self {
+        let shared = Arc::new((Mutex::new(ReaderState::default()), Condvar::new()));
+        let s = shared.clone();
+        std::thread::Builder::new()
+            .name("window-list".into())
+            .spawn(move || reader_loop(&s))
+            .expect("window-list thread");
+        Self { shared, have_result: false }
+    }
+
+    /// Copy the newest finished list into `out` and start the next read
+    fn latest(&mut self, out: &mut Vec<WindowInfo>) {
+        let (lock, cv) = &*self.shared;
+        let mut st = lock.lock().unwrap();
+        if !self.have_result {
+            // The very first read waits, so the model starts with real windows
+            st.requested = true;
+            cv.notify_one();
+            while !st.fresh {
+                st = cv.wait(st).unwrap();
+            }
+            self.have_result = true;
+        }
+        st.fresh = false;
+        out.extend_from_slice(&st.windows);
+        st.requested = true;
+        cv.notify_one();
+    }
+}
+
+fn reader_loop(shared: &(Mutex<ReaderState>, Condvar)) {
+    let (lock, cv) = shared;
+    let my_pid = std::process::id() as i32;
+    let mut list = WindowList::default();
+    loop {
+        {
+            let mut st = lock.lock().unwrap();
+            while !st.requested {
+                st = cv.wait(st).unwrap();
+            }
+            st.requested = false;
+        }
+        read_windows(&mut list, my_pid);
+        let mut st = lock.lock().unwrap();
+        st.windows.clear();
+        st.windows.extend_from_slice(list.as_slice());
+        st.fresh = true;
+        cv.notify_all();
+    }
+}
+
+// Read all window frames (the window server's origin is top-left, ours is bottom-left, so flip y)
+fn read_windows(list: &mut WindowList, my_pid: i32) {
+    list.begin();
+    let opts = CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
+    if let Some(info) = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) {
+        let h = CGDisplayBounds(CGMainDisplayID()).size.height;
+        for i in 0..info.count() {
+            let d = unsafe { info.value_at_index(i) };
+            if d.is_null() {
+                continue;
+            }
+            let d: &CFType = unsafe { &*d.cast() };
+            let Some(d) = d.downcast_ref::<CFDictionary>() else { continue };
+            if let Some(raw) = unsafe { read_raw(d) } {
+                list.push_raw(&raw, my_pid, h);
+            }
+        }
+    }
+    list.commit();
+}
+
+#[inline]
+unsafe fn get<'a>(dict: &'a CFDictionary, key: &CFString) -> Option<&'a CFType> {
+    let v = dict.value((key as *const CFString).cast::<c_void>());
+    (!v.is_null()).then(|| &*v.cast::<CFType>())
+}
+
+#[inline]
+unsafe fn number<'a>(dict: &'a CFDictionary, key: &CFString) -> Option<&'a CFNumber> {
+    get(dict, key)?.downcast_ref::<CFNumber>()
+}
+
+unsafe fn read_raw(d: &CFDictionary) -> Option<RawWindow> {
+    let layer = number(d, kCGWindowLayer)?.as_i32()?;
+    if layer != 0 {
+        return None;
+    }
+    let pid = number(d, kCGWindowOwnerPID)?.as_i32()?;
+    let id = number(d, kCGWindowNumber)?.as_i64()?;
+    let bounds = get(d, kCGWindowBounds)?.downcast_ref::<CFDictionary>()?;
+    let mut b = CGRect::default();
+    if !CGRectMakeWithDictionaryRepresentation(Some(bounds), &mut b) {
+        return None;
+    }
+    let alpha = number(d, kCGWindowAlpha).and_then(|n| n.as_f64()).unwrap_or(1.0);
+    Some(RawWindow { id, pid, layer, alpha, x: b.origin.x, y: b.origin.y, width: b.size.width, height: b.size.height })
+}
