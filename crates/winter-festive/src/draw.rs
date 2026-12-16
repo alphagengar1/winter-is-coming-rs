@@ -1,0 +1,336 @@
+//! Turns festive state into sprites for one display. Ported from `CompanionRenderer.swift` and the
+//! renderers in `Decorations.swift` (`LightsRenderer`, `FrostRenderer`, `CharacterRenderer`).
+//!
+//! SpriteKit z order mapped to renderer layers:
+//! - frost (z 4) and the penguin (z 7): `layer::FESTIVE_BEHIND`
+//! - lights (z 8 to 9) and the companion and flyover sleigh (z 20): `layer::FRONT`, pushed in that order
+//!
+//! Trail sparkles, glows and the shooting star are powder grains; the renderer draws those.
+
+use crate::art;
+use crate::controller::{Festive, BASE_SCALE, FLYOVER_SIZE};
+use crate::raster::Canvas;
+use crate::xform::Affine;
+use winter_core::{lights, AppSettings, CursorCompanion, CursorPreset, LightMode, Rect, SeededRng, SurfaceManager, WandererMode, WindField};
+use winter_render::{layer, Sprite, SpriteSink, NO_SLOT};
+
+/// What one display's frame needs to know
+pub struct DisplayView<'a> {
+    pub display_id: i64,
+    /// The display in global coordinates
+    pub display: Rect,
+    /// Menu bar height on this display (screen frame top minus visible frame top), at least 2
+    pub top_inset: f64,
+    /// Simulation time (s)
+    pub time: f64,
+    pub settings: &'a AppSettings,
+    pub surfaces: &'a SurfaceManager,
+    pub wind: &'a WindField,
+}
+
+/// Atlas slots of the festive artwork. Make once with [`FestiveArt::register`] and share across
+/// displays; the pixel buffers are dropped as soon as the atlas has them.
+#[derive(Clone, Copy, Debug)]
+pub struct FestiveArt {
+    pub penguin: u16,
+    pub reindeer: u16,
+    pub lead_reindeer: u16,
+    pub leg: u16,
+    pub sleigh: u16,
+    pub hat: u16,
+    pub bulb: u16,
+    pub light_glow: u16,
+    pub solid: u16,
+    pub frost: [u16; 3],
+}
+
+const MULTI: [[f64; 3]; 5] = [[1.0, 0.25, 0.22], [0.25, 0.85, 0.35], [1.0, 0.78, 0.25], [0.3, 0.55, 1.0], [1.0, 0.45, 0.75]];
+const WARM: [f64; 3] = [1.0, 0.84, 0.55];
+const WIRE: [f64; 4] = [0.10, 0.22, 0.13, 0.9];
+const REIN: [f64; 3] = [0.36, 0.22, 0.12];
+/// Reins run from Santa's mitten along both harnesses
+const REIN_PTS: [(f64, f64); 3] = [(-16.5, -2.6), (23.2, 1.2), (47.2, 1.2)];
+/// Leg hinge x positions on a deer: two at the back, two at the front
+const LEG_X: [f64; 4] = [-5.6, -3.4, 4.2, 6.2];
+/// Side of the frost pattern at full growth (pt)
+const FROST_SIZE: f64 = 100.0;
+
+fn rgba(r: f64, g: f64, b: f64, a: f64) -> [u8; 4] {
+    let q = |v: f64| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    [q(r), q(g), q(b), q(a)]
+}
+
+fn put(sink: &mut dyn SpriteSink, mut s: Sprite, tex: u16, layer: u8, color: [u8; 4]) {
+    if tex == NO_SLOT {
+        return;
+    }
+    s.tex = tex;
+    s.layer = layer;
+    s.rgba = color;
+    sink.push(s);
+}
+
+impl FestiveArt {
+    /// Draw every texture and register it. About 120 KB of atlas space in all.
+    pub fn register(sink: &mut dyn SpriteSink) -> Self {
+        fn reg(sink: &mut dyn SpriteSink, key: &str, c: Canvas) -> u16 {
+            sink.atlas_slot(key, c.pixel_width(), c.pixel_height(), &c.to_rgba8())
+        }
+        let mut rng = SeededRng::new(0xF057);
+        let frost = [
+            reg(sink, "festive.frost0", art::frost(&mut rng)),
+            reg(sink, "festive.frost1", art::frost(&mut rng)),
+            reg(sink, "festive.frost2", art::frost(&mut rng)),
+        ];
+        Self {
+            penguin: reg(sink, "festive.penguin", art::penguin()),
+            reindeer: reg(sink, "festive.reindeer", art::reindeer(false)),
+            lead_reindeer: reg(sink, "festive.reindeer.lead", art::reindeer(true)),
+            leg: reg(sink, "festive.leg", art::leg()),
+            sleigh: reg(sink, "festive.sleigh", art::sleigh()),
+            hat: reg(sink, "festive.hat", art::hat()),
+            bulb: reg(sink, "festive.bulb", art::bulb()),
+            light_glow: reg(sink, "festive.lightglow", art::light_glow()),
+            solid: reg(sink, "festive.solid", art::solid()),
+            frost,
+        }
+    }
+
+    /// Push this frame's festive sprites for one display. Allocates nothing.
+    pub fn draw(&self, sink: &mut dyn SpriteSink, festive: &Festive, v: &DisplayView<'_>) {
+        self.draw_frost(sink, v);
+        self.draw_penguin(sink, festive, v);
+        self.draw_lights(sink, v);
+        let s = v.settings;
+        let alpha = festive.companion_alpha();
+        if alpha > 0.01 {
+            self.draw_companion(sink, festive.companion(), s.companion, s.companion_size, alpha, s.animation, v.display);
+        }
+        if festive.flyover_active() {
+            self.draw_companion(sink, festive.flyer(), CursorPreset::Sleigh, FLYOVER_SIZE, 1.0, 1.0, v.display);
+        }
+    }
+
+    // MARK: Companion
+
+    /// The sleigh and reindeer, or the hat. `animation` scales how lively it moves: 0 glides without
+    /// galloping or tilting, 1 is normal.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_companion(
+        &self,
+        sink: &mut dyn SpriteSink,
+        c: &CursorCompanion,
+        preset: CursorPreset,
+        size: f64,
+        alpha: f64,
+        animation: f64,
+        display: Rect,
+    ) {
+        if preset == CursorPreset::None {
+            return;
+        }
+        // Skip displays it is nowhere near
+        let m = 120.0 * size;
+        if c.x < display.min_x - m || c.x > display.max_x() + m || c.y < display.min_y - m || c.y > display.max_y() + m {
+            return;
+        }
+        let a = (alpha * 255.0 + 0.5).clamp(0.0, 255.0) as u8;
+        let white = [255, 255, 255, a];
+        let s = BASE_SCALE * size;
+        let (x, y) = (c.x, c.y + c.hover * animation);
+        let front = layer::FRONT;
+
+        if preset == CursorPreset::Hat {
+            // The hat swings back as the cursor moves, like something loosely perched
+            let rot = ((-c.vx / 650.0).clamp(-0.55, 0.55) + 0.04 * c.gallop.sin()) * animation;
+            let root = Affine::node(x, y, rot, s * 1.25, s * 1.25);
+            put(sink, root.sprite(24.0, 22.0, (0.45, 0.15)), self.hat, front, white);
+            return;
+        }
+
+        // Mirror through zero as it turns, so a change of direction reads as the team wheeling round
+        let f = c.facing;
+        let fx = if f.abs() < 0.12 { if f < 0.0 { -0.12 } else { 0.12 } } else { f };
+        let root = Affine::node(x, y, c.tilt * animation * if f < 0.0 { -1.0 } else { 1.0 }, fx * s, s);
+        let stride = c.stride * animation;
+        let deer = |i: usize| {
+            let p = c.gallop + i as f64 * 1.1;
+            let node = Affine::node([20.0, 44.0][i], -2.0 + stride * 1.8 * (2.0 * p).sin(), 0.07 * stride * p.sin(), 1.0, 1.0);
+            (root.then(&node), p)
+        };
+        // Legs first (SpriteKit z -0.1), so the bodies and the sleigh cover their hinges
+        for i in 0..2 {
+            let (d, p) = deer(i);
+            // Front and back pairs swing against each other, the second leg of each pair a beat behind
+            let swing = [p + 2.6, p + 2.0, p, p - 0.6];
+            for (k, lx) in LEG_X.iter().enumerate() {
+                let leg = d.then(&Affine::node(*lx, -4.0, 0.85 * stride * swing[k].sin(), 1.0, 1.0));
+                put(sink, leg.sprite(3.0, 9.0, (0.5, 0.95)), self.leg, front, white);
+            }
+        }
+        let sl = Affine::node(-24.0, 0.9 * stride * (c.gallop * 2.0 + 0.8).sin(), 0.03 * stride * (c.gallop + 0.5).sin(), 1.0, 1.0);
+        put(sink, root.then(&sl).sprite(46.0, 34.0, (0.5, 0.5)), self.sleigh, front, white);
+        for i in 0..2 {
+            let (d, _) = deer(i);
+            let tex = if i == 1 { self.lead_reindeer } else { self.reindeer };
+            put(sink, d.sprite(32.0, 26.0, (0.5, 0.5)), tex, front, white);
+        }
+        let rein = rgba(REIN[0], REIN[1], REIN[2], alpha);
+        for k in 0..2 {
+            let (pa, pb) = (REIN_PTS[k], REIN_PTS[k + 1]);
+            let len = (pb.0 - pa.0).hypot(pb.1 - pa.1);
+            let node = Affine::node((pa.0 + pb.0) / 2.0, (pa.1 + pb.1) / 2.0, (pb.1 - pa.1).atan2(pb.0 - pa.0), 1.0, 1.0);
+            put(sink, root.then(&node).sprite(len, 0.7, (0.5, 0.5)), self.solid, front, rein);
+        }
+    }
+
+    // MARK: Lights
+
+    /// Strings of lights along the top of the display (just under the menu bar) and along the top edge
+    /// of the frontmost window. Bulbs hang at most 8 pt below the edge and skip the first 80 pt of a
+    /// window, so they stay clear of its controls and title.
+    pub fn draw_lights(&self, sink: &mut dyn SpriteSink, v: &DisplayView<'_>) {
+        let s = v.settings;
+        if s.lights == LightMode::Off {
+            return;
+        }
+        let d = v.display;
+        let top = v.top_inset.max(2.0);
+        let wind = v.wind.sample(d.min_x + d.width / 2.0, d.max_y() - 40.0).0;
+        let front = v.surfaces.windows().next();
+        for pass in 0..3 {
+            self.light_string(sink, s, v.time, wind, pass, d.min_x + 10.0, d.max_x() - 10.0, d.max_y() - top, 0, |_| true);
+            if let Some(w) = front {
+                let r = w.rect();
+                if r.max_y() < d.max_y() - top - 20.0 && r.width > 220.0 {
+                    let f = &w.field;
+                    self.light_string(sink, s, v.time, wind, pass, r.min_x + 80.0, r.max_x() - 18.0, r.max_y() - 1.0, 2, |x| {
+                        x >= d.min_x && x < d.max_x() && f.col(x).is_some_and(|c| f.visible()[c])
+                    });
+                }
+            }
+        }
+    }
+
+    /// One string from `min_x` to `max_x` hanging from `y`. Pass 0 pushes the glows, 1 the wires, 2
+    /// the bulbs, which keeps the SpriteKit z order (glow 8, wire 8.5, bulb 9).
+    #[allow(clippy::too_many_arguments)]
+    fn light_string(
+        &self,
+        sink: &mut dyn SpriteSink,
+        s: &AppSettings,
+        time: f64,
+        wind: f64,
+        pass: u8,
+        min_x: f64,
+        max_x: f64,
+        y: f64,
+        seed_index: usize,
+        visible: impl Fn(f64) -> bool,
+    ) {
+        let spacing = s.light_spacing.max(4.0);
+        let n = lights::count(max_x - min_x, spacing);
+        let mut prev: Option<(f64, f64)> = None;
+        for i in 0..=n {
+            let offset = i as f64 * spacing;
+            let x = min_x + offset;
+            if x > max_x || !visible(x) {
+                prev = None;
+                continue;
+            }
+            // The string stirs a little in the wind
+            let sway = (time * 1.3 + i as f64 * 0.7).sin() * (0.4 + wind.abs() / 60.0).min(1.6);
+            let p = (x + sway, y - 1.0 - lights::sag(offset));
+            let col = if s.lights == LightMode::Warm { WARM } else { MULTI[(i + seed_index) % MULTI.len()] };
+            let level = lights::brightness(i + seed_index * 31, time) * s.light_brightness;
+            match pass {
+                0 => {
+                    let g = Sprite::new(p.0 as f32, (p.1 - 4.0) as f32, 30.0, 30.0, 0, 0).additive();
+                    put(sink, g, self.light_glow, layer::FRONT, rgba(col[0], col[1], col[2], (0.3 * level).min(0.6)));
+                }
+                1 => {
+                    if let Some(q) = prev {
+                        let (dx, dy) = (p.0 - q.0, p.1 - q.1);
+                        let node = Affine::node((p.0 + q.0) / 2.0, (p.1 + q.1) / 2.0, dy.atan2(dx), 1.0, 1.0);
+                        put(sink, node.sprite(dx.hypot(dy), 0.8, (0.5, 0.5)), self.solid, layer::FRONT, rgba(WIRE[0], WIRE[1], WIRE[2], WIRE[3]));
+                    }
+                }
+                _ => {
+                    // colorBlendFactor 0.85 on a white bulb: 15 % white, 85 % the bulb colour
+                    let t = |c: f64| 0.15 + 0.85 * c;
+                    let node = Affine::node(p.0, p.1, sway * 0.05, 1.0, 1.0);
+                    let color = rgba(t(col[0]), t(col[1]), t(col[2]), (0.55 + 0.45 * level).min(1.0));
+                    put(sink, node.sprite(5.0, 7.5, (0.5, 0.95)), self.bulb, layer::FRONT, color);
+                }
+            }
+            prev = Some(p);
+        }
+    }
+
+    // MARK: Frost
+
+    /// Branching frost that creeps in from the bottom corners of windows that have been sitting still.
+    /// How far it has spread comes from `Surface::frost()`. Fainter on the window in use.
+    pub fn draw_frost(&self, sink: &mut dyn SpriteSink, v: &DisplayView<'_>) {
+        let intensity = v.settings.frost;
+        if intensity <= 0.0 {
+            return;
+        }
+        let surfaces = v.surfaces;
+        for i in 0..surfaces.window_count() {
+            let w = surfaces.window(i);
+            let frost = w.frost();
+            if frost <= 0.01 {
+                continue;
+            }
+            let r = w.rect();
+            // Grows outward from the corner as the frost level rises; Heavy reaches further than Light
+            let side = FROST_SIZE * (0.3 + 0.7 * frost) * (0.6 + 0.4 * intensity);
+            let alpha = ((0.35 + 0.65 * frost) * if i == 0 { 0.6 } else { 0.95 }).min(0.95);
+            if alpha < 0.02 {
+                continue;
+            }
+            // Start a little inside the corner so the pattern does not poke out past its rounding
+            let inset = (w.field.corner_radius * 0.3).max(1.0);
+            let id = w.id;
+            let tex = [self.frost[(id.unsigned_abs() % 3) as usize], self.frost[((id + 1).unsigned_abs() % 3) as usize]];
+            let y = r.min_y + inset;
+            for (k, (x, flip)) in [(r.min_x + inset, 1.0), (r.max_x() - inset, -1.0)].into_iter().enumerate() {
+                // Not where a window in front covers the corner, and not off this display
+                if !v.display.contains(x, y) || (0..i).any(|j| surfaces.window(j).rect().contains(x, y)) {
+                    continue;
+                }
+                let spr = Affine::node(x, y, 0.0, flip, 1.0).sprite(side, side, (0.0, 0.0));
+                put(sink, spr, tex[k], layer::FESTIVE_BEHIND, rgba(1.0, 1.0, 1.0, alpha));
+            }
+        }
+    }
+
+    // MARK: Penguin
+
+    /// The penguin on the snow at the bottom of this display: a waddle while walking, flat on its belly
+    /// while sliding. Hidden wherever a window covers the snow beneath it.
+    pub fn draw_penguin(&self, sink: &mut dyn SpriteSink, festive: &Festive, v: &DisplayView<'_>) {
+        let Some(w) = festive.walker(v.display_id) else { return };
+        let Some(g) = v.surfaces.surface(SurfaceManager::ground_id(v.display_id)) else { return };
+        let Some(c) = g.field.col(w.x) else { return };
+        if !g.field.visible()[c] {
+            return;
+        }
+        let a = v.settings.animation;
+        let mut y = g.field.surface(c) - 1.0;
+        let rot = match w.mode {
+            WandererMode::Walk => {
+                y += w.phase.sin().abs() * 1.2 * a;
+                w.phase.sin() * 0.16 * a
+            }
+            WandererMode::Slide => {
+                y += 4.0;
+                -w.dir * std::f64::consts::FRAC_PI_2 * 0.92
+            }
+            WandererMode::Pause => 0.0,
+        };
+        let spr = Affine::node(w.x, y, rot, w.dir, 1.0).sprite(18.0, 22.0, (0.5, 0.04));
+        put(sink, spr, self.penguin, layer::FESTIVE_BEHIND, [255; 4]);
+    }
+}

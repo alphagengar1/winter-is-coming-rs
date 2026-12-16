@@ -1,9 +1,14 @@
 [package]
 name = "winter-audio"
 version = "0.1.0"
+description = "Sleigh bells, shimmer and wind ambience for WinterIsComing: one CoreAudio output unit and a small lock-free mixer."
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
 winter-core.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-audio-toolbox = { version = "0.3.2", default-features = false, features = ["std", "AUComponent", "AudioComponent", "AudioOutputUnit", "AudioUnitProperties", "objc2-core-audio-types"] }
+objc2-core-audio-types = { version = "0.3.2", default-features = false, features = ["std", "CoreAudioBaseTypes"] }

@@ -1,9 +1,22 @@
 [package]
 name = "winter-render"
 version = "0.1.0"
+description = "Metal overlay renderer for WinterIsComing: flakes, powder, piles and festive sprites from one atlas."
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
 winter-core.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSError", "NSGeometry"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
+objc2-metal = { version = "0.3", default-features = false, features = [
+    "std", "MTLDevice", "MTLCommandQueue", "MTLCommandBuffer", "MTLCommandEncoder", "MTLRenderCommandEncoder",
+    "MTLBlitCommandEncoder", "MTLRenderPipeline", "MTLRenderPass", "MTLLibrary", "MTLTexture", "MTLBuffer",
+    "MTLResource", "MTLAllocation", "MTLSampler", "MTLPixelFormat", "MTLTypes", "MTLDrawable", "MTLArgument", "MTLFunctionConstantValues",
+] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "CAMetalLayer", "objc2-metal", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSView", "NSResponder", "objc2-quartz-core"] }

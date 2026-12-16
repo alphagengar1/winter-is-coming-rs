@@ -1,9 +1,11 @@
 [package]
 name = "winter-festive"
 version = "0.1.0"
+description = "Festive visuals for WinterIsComing: cursor companion, lights, frost, flyovers, events, penguin. Pure Rust; draws through winter-render's SpriteSink."
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
 winter-core.workspace = true
+winter-render.workspace = true
