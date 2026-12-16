@@ -50,9 +50,10 @@ pub fn light_appearance(mtm: MainThreadMarker) -> bool {
 
 impl Host for SystemHost {
     fn windows(&mut self, out: &mut Vec<WindowInfo>) {
-        if NSEvent::pressedMouseButtons() != 0 {
-            // A window may be moving: read it now, so piles and lights stay on its edge. Waiting on
-            // the window server costs a few ms per frame, only while a button is held.
+        if NSEvent::pressedMouseButtons() != 0 || slid_within(0.5) {
+            // A window may be moving, or a desktop slide is under way or just ended: read it now, so
+            // piles and lights stay on their windows and the old desktop's snow is not drawn on the
+            // new one for a frame. Waiting on the window server costs a few ms per frame, only then.
             self.reader.read_now(out);
         } else {
             self.reader.latest(out);
@@ -60,6 +61,12 @@ impl Host for SystemHost {
     }
 
     fn classify(&mut self, id: i64, elapsed: f64) -> VanishDecision {
+        // Windows that leave during or right after a desktop slide went to the other desktop: keep
+        // their snow out of sight at once, instead of drawing it on the new desktop while waiting
+        // for macOS to report the change
+        if slid_within(1.0) && self.source.still_exists(id) {
+            return VanishDecision::Keep;
+        }
         self.source.classify(id, elapsed)
     }
 
@@ -214,6 +221,9 @@ fn read_windows(list: &mut WindowList, my_pid: i32) {
         // windows would then move twice as fast. So windows are measured from where the overlay is
         // now: in the overlay's own frame they stay still and its slide carries their snow.
         let shifts: Vec<(CGRect, f64)> = overlays.iter().filter_map(overlay_shift).collect();
+        if shifts.iter().any(|(_, dx)| dx.abs() > 0.5) {
+            LAST_SLIDE_MS.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
+        }
         for raw in &mut raws {
             let (cx, cy) = (raw.x + raw.width / 2.0, raw.y + raw.height / 2.0);
             if let Some((_, dx)) = shifts.iter().find(|(r, _)| {
@@ -226,6 +236,19 @@ fn read_windows(list: &mut WindowList, my_pid: i32) {
         }
     }
     list.commit();
+}
+
+/// When a desktop slide was last seen (ms since the Unix epoch), from any window read
+static LAST_SLIDE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// A desktop slide is under way or ended within `secs`
+fn slid_within(secs: f64) -> bool {
+    let last = LAST_SLIDE_MS.load(std::sync::atomic::Ordering::Relaxed);
+    last != 0 && (now_ms().saturating_sub(last) as f64) < secs * 1000.0
 }
 
 /// Window-server layer of the snow overlay (the floating window level)
