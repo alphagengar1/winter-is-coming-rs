@@ -22,6 +22,8 @@ Ghostty. Later seasons replace the look; the status core stays.
   backup first. Only entries whose URL starts with the app's prefix are touched.
 - A `PermissionRequest` holds its connection open until a card answer, the connection closing, or
   540 s; then an empty body (Claude Code shows its own prompt).
+- Done, question and error cards stay until the user dismisses them, opens the session, or the
+  session goes back to work or ends (user ask 2026-12-16). Four cards show at most; the rest wait.
 - One card per open permission connection. A card closes on answer, connection close, timeout, or
   `Stop` / `SessionEnd` of its session.
 - Ghostty cards get "Answer in terminal": it returns an empty body at once (user choice 2026-12-16).
@@ -29,8 +31,12 @@ Ghostty. Later seasons replace the look; the status core stays.
 - Always allow echoes Claude Code's own `permission_suggestions` entry as `updatedPermissions`.
 - Open: Ghostty 1.3+ AppleScript `focus` on the terminal whose `working directory` is the session
   `cwd`; the Claude app is brought to the front (no deep link to one Code session exists).
-- Winter look: the menu-bar light strand blinks on done and glows amber while a request waits, also
-  when Christmas Lights are Off; a dot on the menu-bar icon; a "Claude Sessions" menu section; a
+- Winter look: the menu-bar light strand takes the colour of the event and glows, also when
+  Christmas Lights are Off: a green and gold wave for done (6 s, then it fades), an amber pulse
+  while a permission request waits, a blue pulse while a question waits, a red throb for an error
+  (6 s), and a soft icy sheen while a session works (only when the lights are on). The cards use
+  the same colours: a night-sky card with a small strand of lights along the top, the snowman with
+  a bubble, snow specks and a drift, and frosted pill buttons. A count beside the menu-bar icon; a "Claude Sessions" menu section; a
   system sound on request and on done; Mute All Sound mutes it.
 - Status, cards and the server keep working while snow is paused.
 - No code or art from Clawd on Desk (AGPL-3.0 / all rights reserved). The app stays MIT.
@@ -42,3 +48,12 @@ Ghostty. Later seasons replace the look; the status core stays.
 3. When answered in Ghostty first, does Claude Code close the hook connection?
 4. Does Ghostty's `working directory` match the hook `cwd`?
 5. Does a terminal session wait for the hook before it shows its prompt?
+
+## Future work (not built yet)
+
+Asked for by the user on 2026-12-16, for a later version:
+
+- Expand a card to see what Claude did: its last message in full, and the tools it ran.
+- Send a follow-up prompt from the card, without going to the terminal or the Claude app. Hooks
+  cannot send a prompt, so this needs a different path (for example the Claude Agent SDK, or
+  typing into the Ghostty terminal through AppleScript). Needs its own design.

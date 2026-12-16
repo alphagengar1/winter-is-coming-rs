@@ -57,16 +57,24 @@ pub const SNOWMAN_SCALE: f64 = 1.35;
 /// Distance of the snowman's centre from the right edge of the display (pt)
 pub const SNOWMAN_INSET: f64 = 56.0;
 
-/// Claude Code session status on the light strand under the menu bar. It shows even when the
-/// Christmas lights are off: a short strand appears in the middle while there is something to show.
+/// Claude Code session status on the light strand under the menu bar. Each event has its own
+/// colour and glow. Done, waiting and error show even when the Christmas lights are off: a short
+/// strand appears in the middle while there is something to show.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum StatusGlow {
     #[default]
     None,
-    /// A permission request or a question waits: the bulbs pulse amber
+    /// A session runs: a soft icy shimmer runs along the strand (only while the lights are on)
+    Working,
+    /// A permission request waits: the bulbs pulse amber
     Waiting,
-    /// A session finished at `since` (same clock as [`DisplayView::time`]): the bulbs blink white
+    /// A session asks a question and waits for an answer: the bulbs breathe blue
+    Input,
+    /// A session finished at `since` (same clock as [`DisplayView::time`]): a happy wave of green
+    /// and gold sparkles runs along the strand, then fades
     Done { since: f64 },
+    /// A session stopped on an error at `since`: the bulbs throb red, then fade
+    Error { since: f64 },
 }
 
 /// How bright bulb `index` is at `time`: each bulb drifts on its own between dim and full, a few
@@ -78,29 +86,92 @@ fn twinkle(index: usize, time: f64) -> f64 {
     0.3 + 0.7 * n.clamp(0.0, 1.0)
 }
 
-/// Seconds the bulbs blink after a session is done
-pub const DONE_BLINK: f64 = 4.0;
+/// Seconds the strand celebrates a finished session (or shows an error)
+pub const DONE_BLINK: f64 = 6.0;
 /// Width of the strand shown for status while the lights are off (pt)
 pub const STATUS_STRAND: f64 = 320.0;
 const AMBER: [f64; 3] = [1.0, 0.62, 0.1];
-const ICE: [f64; 3] = [0.85, 0.95, 1.0];
+const ICE: [f64; 3] = [0.7, 0.9, 1.0];
+const SKY: [f64; 3] = [0.25, 0.6, 1.0];
+const RED: [f64; 3] = [1.0, 0.16, 0.12];
+/// Happy colours for a finished session: green, gold, mint, gold
+const HAPPY: [[f64; 3]; 4] = [[0.2, 1.0, 0.35], [1.0, 0.82, 0.2], [0.45, 1.0, 0.75], [1.0, 0.9, 0.35]];
+
+/// One bulb as the status shows it
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StatusBulb {
+    pub color: [f64; 3],
+    /// Bulb brightness, 0...1
+    pub level: f64,
+    /// How strong the halo around the bulb is, 0...1
+    pub glow: f64,
+}
 
 impl StatusGlow {
-    /// Bulb colour and brightness at `time`, or `None` when there is nothing to show
-    pub fn at(self, time: f64) -> Option<([f64; 3], f64)> {
+    /// Whether the status has something to show at `time` when the Christmas lights are off
+    pub fn shows(self, time: f64) -> bool {
+        match self {
+            StatusGlow::None | StatusGlow::Working => false,
+            StatusGlow::Waiting | StatusGlow::Input => true,
+            StatusGlow::Done { since } | StatusGlow::Error { since } => (0.0..DONE_BLINK).contains(&(time - since)),
+        }
+    }
+
+    /// Bulb `index` of `count` at `time`. `base` is the bulb's own colour and `level` its own
+    /// twinkle, used where the status only tints the strand. `None`: the bulb is not affected.
+    pub fn bulb(self, index: usize, count: usize, base: [f64; 3], level: f64, time: f64) -> Option<StatusBulb> {
+        let pos = index as f64 / count.max(1) as f64;
+        let pulse = |speed: f64| 0.5 + 0.5 * (time * speed).sin();
         match self {
             StatusGlow::None => None,
-            StatusGlow::Waiting => Some((AMBER, 0.55 + 0.45 * (0.5 + 0.5 * (time * 2.4).sin()))),
+            StatusGlow::Working => {
+                // A slow icy sheen runs along the strand over the bulbs' own colours
+                let d = (pos - (time * 0.25).fract()).rem_euclid(1.0);
+                let sheen = (1.0 - (d.min(1.0 - d) / 0.08)).max(0.0);
+                Some(StatusBulb { color: mix(base, ICE, sheen * 0.8), level: level.max(sheen), glow: 0.35 + 0.45 * sheen })
+            }
+            StatusGlow::Waiting => {
+                let p = pulse(2.4);
+                Some(StatusBulb { color: AMBER, level: 0.55 + 0.45 * p, glow: 0.45 + 0.5 * p })
+            }
+            StatusGlow::Input => {
+                let p = pulse(1.3);
+                Some(StatusBulb { color: SKY, level: 0.5 + 0.5 * p, glow: 0.4 + 0.5 * p })
+            }
             StatusGlow::Done { since } => {
                 let t = time - since;
                 if !(0.0..DONE_BLINK).contains(&t) {
                     return None;
                 }
-                let on = ((t * 6.0).floor() as i64) % 2 == 0;
-                Some((ICE, if on { 1.0 } else { 0.15 }))
+                let fade = fade_out(t);
+                // A bright wave crosses the strand twice a second; the bulbs between it sparkle
+                let d = (pos - (t * 0.6).fract()).rem_euclid(1.0);
+                let wave = (1.0 - (d.min(1.0 - d) / 0.12)).max(0.0);
+                let sparkle = twinkle(index * 7 + 3, time * 3.0);
+                let level = (0.45 + 0.25 * sparkle + 0.6 * wave).min(1.0) * fade;
+                let color = mix(HAPPY[index % HAPPY.len()], [1.0, 1.0, 0.95], wave * 0.4);
+                Some(StatusBulb { color, level, glow: (0.6 + 0.4 * wave) * fade })
+            }
+            StatusGlow::Error { since } => {
+                let t = time - since;
+                if !(0.0..DONE_BLINK).contains(&t) {
+                    return None;
+                }
+                let fade = fade_out(t);
+                let p = pulse(4.0);
+                Some(StatusBulb { color: RED, level: (0.45 + 0.55 * p) * fade, glow: (0.4 + 0.6 * p) * fade })
             }
         }
     }
+}
+
+/// 1 for most of the status time, falling to 0 over its last 1.5 s
+fn fade_out(t: f64) -> f64 {
+    ((DONE_BLINK - t) / 1.5).clamp(0.0, 1.0)
+}
+
+fn mix(a: [f64; 3], b: [f64; 3], t: f64) -> [f64; 3] {
+    [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
 }
 
 /// Atlas slots of the festive artwork. Make once with [`FestiveArt::register`] and share across
@@ -285,8 +356,8 @@ impl FestiveArt {
     /// so that string trailed visibly behind a dragged window and was dropped.)
     pub fn draw_lights(&self, sink: &mut dyn SpriteSink, v: &DisplayView<'_>) {
         let s = v.settings;
-        let glow = v.status.at(v.time);
-        if s.lights == LightMode::Off && glow.is_none() {
+        let glow = v.status;
+        if s.lights == LightMode::Off && !glow.shows(v.time) {
             return;
         }
         let d = v.display;
@@ -318,7 +389,7 @@ impl FestiveArt {
         max_x: f64,
         y: f64,
         seed_index: usize,
-        glow: Option<([f64; 3], f64)>,
+        glow: StatusGlow,
         visible: impl Fn(f64) -> bool,
     ) {
         let spacing = s.light_spacing.max(4.0);
@@ -334,17 +405,21 @@ impl FestiveArt {
             // The string stirs a little in the wind
             let sway = (time * 1.3 + i as f64 * 0.7).sin() * (0.4 + wind.abs() / 60.0).min(1.6);
             let p = (x + sway, y - 1.0 - lights::sag(offset));
-            let (col, level) = match glow {
-                Some((c, l)) => (c, l * s.light_brightness.max(1.0)),
-                None => {
-                    let col = if s.lights == LightMode::Warm { WARM } else { MULTI[(i + seed_index) % MULTI.len()] };
-                    (col, twinkle(i + seed_index * 31, time) * s.light_brightness)
-                }
+            let base = if s.lights == LightMode::Warm { WARM } else { MULTI[(i + seed_index) % MULTI.len()] };
+            let own = twinkle(i + seed_index * 31, time);
+            // A status recolours the bulb and gives it a bigger, stronger halo
+            let (col, level, halo) = match glow.bulb(i, n, base, own, time) {
+                Some(b) => (b.color, b.level * s.light_brightness.max(1.0), Some(b.glow)),
+                None => (base, own * s.light_brightness, None),
             };
             match pass {
                 0 => {
-                    let g = Sprite::new(p.0 as f32, (p.1 - 4.0) as f32, 30.0, 30.0, 0, 0).additive();
-                    put(sink, g, self.light_glow, layer::FRONT, rgba(col[0], col[1], col[2], (0.3 * level).min(0.6)));
+                    let (size, alpha) = match halo {
+                        Some(h) => (30.0 + 18.0 * h, (0.95 * h).min(0.9)),
+                        None => (30.0, (0.3 * level).min(0.6)),
+                    };
+                    let g = Sprite::new(p.0 as f32, (p.1 - 4.0) as f32, size as f32, size as f32, 0, 0).additive();
+                    put(sink, g, self.light_glow, layer::FRONT, rgba(col[0], col[1], col[2], alpha));
                 }
                 1 => {
                     if let Some(q) = prev {

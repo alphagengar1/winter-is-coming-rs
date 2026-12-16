@@ -3,6 +3,7 @@
 //! and the per-frame half of `SnowScene.swift`.
 
 mod app;
+mod cardlook;
 mod claude;
 mod delegate;
 mod host;

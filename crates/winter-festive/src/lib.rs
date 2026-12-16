@@ -15,4 +15,4 @@ pub mod raster;
 pub mod xform;
 
 pub use controller::{companion_offset, CursorState, Festive, FestiveAudio, World, BASE_SCALE, BELL_VARIANTS, FLYOVER_SIZE};
-pub use draw::{DisplayView, FestiveArt, SnowmanMood, StatusGlow, DONE_BLINK, SNOWMAN_NEWS, STATUS_STRAND};
+pub use draw::{DisplayView, FestiveArt, SnowmanMood, StatusBulb, StatusGlow, DONE_BLINK, SNOWMAN_NEWS, STATUS_STRAND};

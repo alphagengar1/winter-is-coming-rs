@@ -233,8 +233,10 @@ Run these first: they check what the Linux tests cannot.
 - [ ] Answer a request in Ghostty while the card is up: the card closes within a second.
 - [ ] In the Claude desktop app's Code tab, trigger a permission request. The card title ends with "Claude app". Allow on the card: the app's own prompt goes away and the tool runs.
 - [ ] Control-Shift-Y allows and Control-Shift-N denies the newest card, from any app. With no card on screen, the keys reach the front app as usual.
-- [ ] When a session finishes: a "Done" card with Claude's first line, a short sound, and the lights under the menu bar blink for four seconds (also with Christmas Lights off). The card goes away after ten seconds.
-- [ ] While a request waits, the lights glow amber and a number shows beside the ❄︎.
+- [ ] When a session finishes: a "Done" card with Claude's first line, a short sound, and a green and gold wave of light runs along the lights under the menu bar for six seconds, then fades (also with Christmas Lights off). The card stays until Dismiss or Open, or until you type in that session again.
+- [ ] While a permission request waits, the lights pulse amber with a bigger glow, and a number shows beside the ❄︎. While a question waits, they pulse blue. After an error, they throb red for six seconds.
+- [ ] While a session works and Christmas Lights are on, a soft icy sheen runs along the lights. With the lights off, nothing shows.
+- [ ] The cards look wintry: a dark night-sky card with a small strand of glowing bulbs along the top in the event colour (amber, blue, green and gold, or red), the snowman with a bubble on the left, snow specks and a snow drift along the bottom, and rounded frosted buttons. Allow is filled amber; on a done card, Open is filled green. Text is easy to read.
 - [ ] Open on a Ghostty card: the right Ghostty tab comes forward (macOS asks once for Automation permission). With two tabs in different folders, the right one wins.
 - [ ] Open on a Claude-app card: the Claude app comes forward.
 - [ ] ❄︎ menu → Claude Sessions lists each session with its state; clicking one opens it.

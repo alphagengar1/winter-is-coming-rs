@@ -308,6 +308,62 @@ fn status_glow_draws_when_lights_off() {
 }
 
 #[test]
+fn each_status_has_its_own_colour() {
+    let mut s = Sim::new();
+    let mut sink = RecordingSink::default();
+    let art = FestiveArt::register(&mut sink);
+    s.settings.lights = LightMode::Off;
+    s.step(&CursorState::default());
+    let mut bulbs = |s: &Sim, status: StatusGlow| {
+        sink.sprites.clear();
+        let mut s2 = s.view();
+        s2.status = status;
+        art.draw(&mut sink, &s.festive, &s2);
+        sink.sprites.iter().filter(|p| p.tex == art.bulb).map(|p| p.rgba).collect::<Vec<_>>()
+    };
+    let t = s.time;
+
+    // Done: happy greens and golds, no blue, no red
+    let done = bulbs(&s, StatusGlow::Done { since: t - 1.0 });
+    assert!(done.iter().any(|c| c[1] > c[0] && c[1] > c[2]), "some green: {done:?}");
+    assert!(done.iter().any(|c| c[0] > 200 && c[1] > 170 && c[2] < 150), "some gold: {done:?}");
+    assert!(done.iter().all(|c| c[1] > c[2]), "never blue: {done:?}");
+
+    // Waiting for an answer: blue
+    let input = bulbs(&s, StatusGlow::Input);
+    assert!(!input.is_empty() && input.iter().all(|c| c[2] > c[0]), "blue: {input:?}");
+
+    // Error: red, then gone
+    let error = bulbs(&s, StatusGlow::Error { since: t - 0.5 });
+    assert!(!error.is_empty() && error.iter().all(|c| c[0] > 2 * c[1] && c[0] > 2 * c[2]), "red: {error:?}");
+    assert!(bulbs(&s, StatusGlow::Error { since: t - DONE_BLINK - 0.1 }).is_empty());
+
+    // Working only tints the strand when the lights are already on
+    assert!(bulbs(&s, StatusGlow::Working).is_empty());
+    s.settings.lights = LightMode::Multi;
+    assert!(!bulbs(&s, StatusGlow::Working).is_empty());
+}
+
+#[test]
+fn status_halo_is_bigger_than_a_plain_twinkle() {
+    let mut s = Sim::new();
+    let mut sink = RecordingSink::default();
+    let art = FestiveArt::register(&mut sink);
+    s.settings.lights = LightMode::Multi;
+    s.step(&CursorState::default());
+    let mut biggest = |status: StatusGlow| {
+        sink.sprites.clear();
+        let mut v = s.view();
+        v.status = status;
+        art.draw(&mut sink, &s.festive, &v);
+        sink.sprites.iter().filter(|p| p.tex == art.light_glow).map(|p| p.w).fold(0.0f32, f32::max)
+    };
+    let plain = biggest(StatusGlow::None);
+    assert!(biggest(StatusGlow::Done { since: s.time - 0.5 }) > plain + 8.0);
+    assert!(biggest(StatusGlow::Waiting) > plain);
+}
+
+#[test]
 fn snowman_shows_claude_status_on_the_main_display() {
     let mut s = Sim::new();
     let mut sink = RecordingSink::default();

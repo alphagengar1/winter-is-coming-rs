@@ -6,24 +6,22 @@
 
 use std::collections::HashMap;
 use std::process::Command;
-use std::ptr::NonNull;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use block2::RcBlock;
 use objc2::rc::Retained;
-use objc2::{sel, MainThreadMarker, MainThreadOnly};
+use objc2::{MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSBackingStoreType, NSButton, NSColor, NSControlSize, NSEvent, NSFont, NSLineBreakMode, NSPanel, NSScreen, NSSound,
-    NSStatusWindowLevel, NSTextField, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState,
-    NSVisualEffectView, NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSBackingStoreType, NSColor, NSEvent, NSPanel, NSScreen, NSSound, NSStatusWindowLevel, NSWindowCollectionBehavior,
+    NSWindowStyleMask,
 };
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSTimer};
+use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use winter_claude::present::{self, CardText, CLAUDE_APP_BUNDLE, GHOSTTY_BUNDLE};
-use winter_claude::{settings_file, Change, Decision, Host, PendingRequest, Server, ServerMsg, Sessions};
+use winter_claude::{settings_file, Change, SessionState, Decision, Host, PendingRequest, Server, ServerMsg, Sessions};
 use winter_core::AppSettings;
 use winter_festive::{SnowmanMood, StatusGlow, DONE_BLINK, SNOWMAN_NEWS};
 
+use super::cardlook::{self, CardKind};
 use super::delegate::Delegate;
 use super::hotkeys::{self, HotKeys};
 use super::with_app;
@@ -31,13 +29,11 @@ use super::with_app;
 /// Port the hooks post to
 pub const PORT: u16 = 47823;
 const CARD_W: f64 = 400.0;
-const PERMISSION_H: f64 = 132.0;
-const SESSION_H: f64 = 104.0;
+const PERMISSION_H: f64 = 150.0;
+const SESSION_H: f64 = 130.0;
 const MARGIN: f64 = 12.0;
 const GAP: f64 = 8.0;
 const MAX_CARDS: usize = 4;
-/// Seconds a done or waiting card stays
-const SESSION_CARD_SECONDS: f64 = 10.0;
 /// Card ids from here on are session cards; below are permission request ids
 const SESSION_CARD_BASE: u64 = 1 << 40;
 
@@ -75,16 +71,10 @@ struct Card {
     permission: bool,
     panel: Retained<NSPanel>,
     height: f64,
-    timer: Option<Retained<NSTimer>>,
-    /// Session cards close at this time (the timer does it; `prune` catches a missed one)
-    expires: Option<Instant>,
 }
 
 impl Card {
     fn close(self) {
-        if let Some(t) = self.timer {
-            t.invalidate();
-        }
         self.panel.orderOut(None);
         self.panel.close();
     }
@@ -361,10 +351,6 @@ impl Claude {
     pub fn prune(&mut self) {
         let now = self.now();
         self.sessions.prune(now);
-        let late: Vec<u64> = self.cards.iter().filter(|c| c.expires.is_some_and(|t| Instant::now() >= t)).map(|c| c.id).collect();
-        for id in late {
-            self.close_card(id);
-        }
     }
 
     // MARK: Look
@@ -377,12 +363,25 @@ impl Claude {
 
     /// The light strand's status at model time `model_time`
     pub fn glow(&self, model_time: f64) -> StatusGlow {
-        if self.attention() > 0 {
+        let s = self.sessions.summary();
+        if s.needs_permission > 0 {
             return StatusGlow::Waiting;
         }
-        match self.done_at {
-            Some(t) if t.elapsed().as_secs_f64() < DONE_BLINK => StatusGlow::Done { since: model_time - t.elapsed().as_secs_f64() },
-            _ => StatusGlow::None,
+        if s.waiting_input > 0 {
+            return StatusGlow::Input;
+        }
+        let recent = |t: Option<Instant>| t.map(|t| t.elapsed().as_secs_f64()).filter(|e| *e < DONE_BLINK);
+        // The most recent news wins
+        match (recent(self.done_at), recent(self.error_at)) {
+            (Some(d), Some(e)) if e < d => return StatusGlow::Error { since: model_time - e },
+            (Some(d), _) => return StatusGlow::Done { since: model_time - d },
+            (None, Some(e)) => return StatusGlow::Error { since: model_time - e },
+            _ => {}
+        }
+        if s.working > 0 {
+            StatusGlow::Working
+        } else {
+            StatusGlow::None
         }
     }
 
@@ -493,25 +492,25 @@ impl Claude {
         if !matches!(p.host, Host::ClaudeApp) {
             buttons.push(("Answer in Terminal", CardAction::InTerminal));
         }
-        self.add_card(p.id, &p.session_id, true, &text, &buttons);
+        self.add_card(p.id, &p.session_id, CardKind::Permission, &text, &buttons);
     }
 
+    /// A done, waiting or error card. It stays until the user dismisses it, opens the session, or
+    /// the session goes back to work or ends.
     fn show_session_card(&mut self, session: &str) {
         if !self.cards_on {
             return;
         }
-        let Some(text) = self.sessions.get(session).and_then(present::session_card) else { return };
+        let Some(s) = self.sessions.get(session) else { return };
+        let Some(text) = present::session_card(s) else { return };
+        let kind = match s.state() {
+            SessionState::Error => CardKind::Error,
+            SessionState::WaitingInput => CardKind::Question,
+            _ => CardKind::Done,
+        };
         let id = self.next_card;
         self.next_card += 1;
-        self.add_card(id, session, false, &text, &[("Dismiss", CardAction::Dismiss)]);
-        let block = RcBlock::new(move |_t: NonNull<NSTimer>| {
-            with_app(|a| a.claude.close_card(id));
-        });
-        let t = unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(SESSION_CARD_SECONDS, false, &block) };
-        if let Some(c) = self.cards.iter_mut().find(|c| c.id == id) {
-            c.timer = Some(t);
-            c.expires = Some(Instant::now() + std::time::Duration::from_secs_f64(SESSION_CARD_SECONDS));
-        }
+        self.add_card(id, session, kind, &text, &[("Dismiss", CardAction::Dismiss)]);
     }
 
     /// Close the cards of `session`: its done and waiting cards, and with `all` its permission cards too
@@ -549,8 +548,9 @@ impl Claude {
         }
     }
 
-    fn add_card(&mut self, id: u64, session: &str, permission: bool, text: &CardText, buttons: &[(&str, CardAction)]) {
+    fn add_card(&mut self, id: u64, session: &str, kind: CardKind, text: &CardText, buttons: &[(&str, CardAction)]) {
         let mtm = self.mtm;
+        let permission = kind == CardKind::Permission;
         let h = if permission { PERMISSION_H } else { SESSION_H };
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(CARD_W, h));
         let panel = {
@@ -577,58 +577,21 @@ impl Claude {
                 | NSWindowCollectionBehavior::IgnoresCycle,
         );
 
-        let fx = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mtm), frame);
-        fx.setMaterial(NSVisualEffectMaterial::HUDWindow);
-        fx.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
-        fx.setState(NSVisualEffectState::Active);
-        fx.setWantsLayer(true);
-        if let Some(layer) = fx.layer() {
-            layer.setCornerRadius(12.0);
-            layer.setMasksToBounds(true);
-        }
+        // The first button (Allow) is filled with the event colour
+        let made: Vec<_> = buttons
+            .iter()
+            .enumerate()
+            .map(|(i, (label, action))| {
+                let primary = (permission && i == 0).then(|| kind.accent());
+                cardlook::button(label, CardAction::tag(id, *action), primary, &self.delegate, mtm)
+            })
+            .collect();
+        let open_primary = (!permission).then(|| kind.accent());
+        let open = cardlook::button("Open", CardAction::tag(id, CardAction::Open), open_primary, &self.delegate, mtm);
+        let view = cardlook::card_view(kind, text, CARD_W, h, if permission { 3 } else { 2 }, &made, &open, mtm);
 
-        let pad = 14.0;
-        let title = NSTextField::labelWithString(&s(&text.title), mtm);
-        title.setFont(Some(&NSFont::boldSystemFontOfSize(13.0)));
-        title.setLineBreakMode(NSLineBreakMode::ByTruncatingMiddle);
-        title.setFrame(NSRect::new(NSPoint::new(pad, h - 30.0), NSSize::new(CARD_W - 2.0 * pad, 18.0)));
-        fx.addSubview(&title);
-
-        let body = NSTextField::wrappingLabelWithString(&s(&text.body), mtm);
-        body.setFont(Some(&NSFont::systemFontOfSize(12.0)));
-        body.setTextColor(Some(&NSColor::secondaryLabelColor()));
-        body.setMaximumNumberOfLines(if permission { 3 } else { 2 });
-        body.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
-        let body_y = 46.0;
-        body.setFrame(NSRect::new(NSPoint::new(pad, body_y), NSSize::new(CARD_W - 2.0 * pad, h - 36.0 - body_y)));
-        fx.addSubview(&body);
-
-        // Buttons left to right, Open on the right edge
-        let make = |label: &str, action: CardAction| {
-            let b = unsafe {
-                NSButton::buttonWithTitle_target_action(&s(label), Some(&self.delegate), Some(sel!(claudeCard:)), mtm)
-            };
-            b.setControlSize(NSControlSize::Small);
-            b.setFont(Some(&NSFont::systemFontOfSize(11.0)));
-            b.setTag(CardAction::tag(id, action));
-            b.sizeToFit();
-            b
-        };
-        let mut x = pad - 4.0;
-        for (label, action) in buttons {
-            let b = make(label, *action);
-            let w = b.frame().size.width;
-            b.setFrame(NSRect::new(NSPoint::new(x, 10.0), NSSize::new(w, 26.0)));
-            x += w + 4.0;
-            fx.addSubview(&b);
-        }
-        let open = make("Open", CardAction::Open);
-        let w = open.frame().size.width;
-        open.setFrame(NSRect::new(NSPoint::new(CARD_W - pad + 4.0 - w, 10.0), NSSize::new(w, 26.0)));
-        fx.addSubview(&open);
-
-        panel.setContentView(Some(&fx));
-        self.cards.push(Card { id, session: session.to_string(), permission, panel, height: h, timer: None, expires: None });
+        panel.setContentView(Some(&view));
+        self.cards.push(Card { id, session: session.to_string(), permission, panel, height: h });
         self.layout();
     }
 
