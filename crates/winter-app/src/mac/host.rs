@@ -190,6 +190,8 @@ fn read_windows(list: &mut WindowList, my_pid: i32) {
     let opts = CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
     if let Some(info) = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) {
         let h = CGDisplayBounds(CGMainDisplayID()).size.height;
+        let mut raws: Vec<RawWindow> = Vec::with_capacity(info.count() as usize);
+        let mut overlays: Vec<RawWindow> = Vec::new();
         for i in 0..info.count() {
             let d = unsafe { info.value_at_index(i) };
             if d.is_null() {
@@ -198,11 +200,53 @@ fn read_windows(list: &mut WindowList, my_pid: i32) {
             let d: &CFType = unsafe { &*d.cast() };
             let Some(d) = d.downcast_ref::<CFDictionary>() else { continue };
             if let Some(raw) = unsafe { read_raw(d) } {
-                list.push_raw(&raw, my_pid, h);
+                if raw.pid == my_pid {
+                    if raw.layer == OVERLAY_LAYER {
+                        overlays.push(raw);
+                    }
+                } else if raw.layer == 0 {
+                    raws.push(raw);
+                }
             }
+        }
+        // During a desktop slide macOS slides our snow overlay along with the desktop, although it
+        // is on every desktop, and reports the windows moving too. Snow that followed the reported
+        // windows would then move twice as fast. So windows are measured from where the overlay is
+        // now: in the overlay's own frame they stay still and its slide carries their snow.
+        let shifts: Vec<(CGRect, f64)> = overlays.iter().filter_map(overlay_shift).collect();
+        for raw in &mut raws {
+            let (cx, cy) = (raw.x + raw.width / 2.0, raw.y + raw.height / 2.0);
+            if let Some((_, dx)) = shifts.iter().find(|(r, _)| {
+                cy >= r.origin.y && cy <= r.origin.y + r.size.height
+                    && cx >= r.origin.x - r.size.width && cx <= r.origin.x + 2.0 * r.size.width
+            }) {
+                raw.x -= dx;
+            }
+            list.push_raw(raw, my_pid, h);
         }
     }
     list.commit();
+}
+
+/// Window-server layer of the snow overlay (the floating window level)
+const OVERLAY_LAYER: i32 = 3;
+
+/// How far an overlay window has slid from the display it covers: (its display's frame, slide in x).
+/// None for windows of ours that are not a full-display overlay.
+fn overlay_shift(o: &RawWindow) -> Option<(CGRect, f64)> {
+    let mut ids = [0u32; 16];
+    let mut n = 0u32;
+    if unsafe { objc2_core_graphics::CGGetActiveDisplayList(16, ids.as_mut_ptr(), &mut n) } != objc2_core_graphics::CGError::Success {
+        return None;
+    }
+    // The nearest display of the same size and height on screen (side-by-side displays can match)
+    ids[..n as usize]
+        .iter()
+        .map(|&id| CGDisplayBounds(id))
+        .filter(|d| (d.size.width - o.width).abs() < 1.0 && (d.size.height - o.height).abs() < 1.0 && (d.origin.y - o.y).abs() < 1.0)
+        .map(|d| (d, o.x - d.origin.x))
+        .filter(|(d, dx)| dx.abs() < 4.0 * d.size.width)
+        .min_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
 }
 
 #[inline]
@@ -218,7 +262,7 @@ unsafe fn number<'a>(dict: &'a CFDictionary, key: &CFString) -> Option<&'a CFNum
 
 unsafe fn read_raw(d: &CFDictionary) -> Option<RawWindow> {
     let layer = number(d, kCGWindowLayer)?.as_i32()?;
-    if layer != 0 {
+    if layer != 0 && layer != OVERLAY_LAYER {
         return None;
     }
     let pid = number(d, kCGWindowOwnerPID)?.as_i32()?;
