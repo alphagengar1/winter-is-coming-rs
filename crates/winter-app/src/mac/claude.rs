@@ -498,6 +498,13 @@ impl Claude {
         match &s.host {
             Host::Ghostty => reply_ghostty(cwd, text),
             Host::Terminal(t) if t == "tmux" => reply_tmux(cwd, text),
+            Host::ClaudeApp | Host::Unknown => {
+                if !winter_platform::DockTracker::has_access() {
+                    // macOS asks once; until then the reply waits on the clipboard
+                    winter_platform::DockTracker::request_access();
+                }
+                reply_claude_app(session.clone(), text);
+            }
             _ => {
                 copy_to_clipboard(&text);
                 self.jump(&session);
@@ -729,8 +736,53 @@ fn reply_placeholder(host: &Host) -> &'static str {
     match host {
         Host::Ghostty => "Reply to Claude…",
         Host::Terminal(t) if t == "tmux" => "Reply to Claude…",
+        Host::ClaudeApp | Host::Unknown if winter_platform::DockTracker::has_access() => "Reply to Claude…",
         _ => "Reply (copied, then the chat opens)…",
     }
+}
+
+/// Send `text` to Claude app chat `id`: open exactly that chat, paste the text into its message box
+/// and press Return, through System Events. That needs Accessibility permission; without it, or
+/// if the Claude app is not in front by then, the text stays on the clipboard to paste by hand.
+/// Whatever was on the clipboard before comes back once the reply is sent.
+fn reply_claude_app(id: String, text: String) {
+    let _ = std::thread::Builder::new().stack_size(64 * 1024).spawn(move || {
+        let before = Command::new("/usr/bin/pbpaste").output().ok().map(|o| o.stdout);
+        pbcopy(&text);
+        match winter_claude::desktop::find(&id) {
+            Some(d) => {
+                let _ = Command::new("/usr/bin/open").arg(d.url()).status();
+            }
+            None => {
+                let _ = Command::new("/usr/bin/open").arg("-b").arg(CLAUDE_APP_BUNDLE).status();
+            }
+        }
+        focus_with_yabai(CLAUDE_APP_BUNDLE);
+        if !winter_platform::DockTracker::has_access() {
+            return;
+        }
+        // Give the chat a moment to open and focus its message box
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        let script = "tell application \"System Events\"\n\
+                      \tif not (exists process \"Claude\") then return \"none\"\n\
+                      \tif not (frontmost of process \"Claude\") then return \"behind\"\n\
+                      \tkeystroke \"v\" using command down\n\
+                      \tdelay 0.3\n\
+                      \tkey code 36\n\
+                      end tell\n\
+                      return \"ok\"";
+        let sent = Command::new("/usr/bin/osascript")
+            .arg("-e")
+            .arg(script)
+            .output()
+            .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "ok");
+        if sent {
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            if let Some(b) = before {
+                pbcopy(&String::from_utf8_lossy(&b));
+            }
+        }
+    });
 }
 
 fn copy_to_clipboard(text: &str) {
