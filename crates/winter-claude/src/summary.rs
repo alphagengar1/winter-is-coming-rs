@@ -72,6 +72,47 @@ pub fn brief(message: &str) -> Brief {
     Brief { headline, context, question: false }
 }
 
+/// Longest message a card keeps in full (characters)
+pub const FULL_MAX: usize = 4000;
+
+/// Claude's whole message as readable plain text for a card: markdown marks removed, list items as
+/// bullets, code kept as it is, no runs of blank lines
+pub fn plain_text(message: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut in_code = false;
+    for raw in message.lines() {
+        let t = raw.trim();
+        if t.starts_with("```") {
+            in_code = !in_code;
+            continue;
+        }
+        let line = if in_code {
+            format!("    {}", raw.trim_end())
+        } else if t.is_empty() || t.chars().all(|c| "-=*_ |:".contains(c)) {
+            String::new()
+        } else {
+            let bullet = t.starts_with("- ") || t.starts_with("* ") || t.starts_with("+ ");
+            let p = plain(t);
+            if bullet { format!("• {p}") } else { p }
+        };
+        if line.is_empty() && out.last().is_none_or(|l| l.is_empty()) {
+            continue;
+        }
+        out.push(line);
+    }
+    while out.last().is_some_and(|l| l.is_empty()) {
+        out.pop();
+    }
+    let text = out.join("\n");
+    if text.chars().count() > FULL_MAX {
+        // Keep the end: that is where Claude asks what it needs
+        let skip = text.chars().count() - FULL_MAX;
+        format!("…{}", text.chars().skip(skip).collect::<String>())
+    } else {
+        text
+    }
+}
+
 /// [`brief`]'s headline alone
 pub fn one_line(message: &str) -> String {
     brief(message).headline
@@ -184,6 +225,12 @@ mod tests {
         let b = brief("Done! Fixed the parser. The CI path is still old.");
         assert!(!b.question);
         assert_eq!((b.headline.as_str(), b.context.as_str()), ("Fixed the parser.", "The CI path is still old."));
+    }
+
+    #[test]
+    fn plain_text_keeps_the_whole_message_readable() {
+        let m = "## Plan\n\n- **One:** fix `a`\n- Two\n\n\n```\nlet x = 1;\n```\nWhich one first?";
+        assert_eq!(plain_text(m), "Plan\n\n• One: fix a\n• Two\n\n    let x = 1;\nWhich one first?");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! One entry per Claude Code session, moved along by hook events.
 
 use crate::hooks::{truncate, HookInput, Host};
-use crate::summary::brief;
+use crate::summary::{brief, plain_text};
 
 /// Sessions with no event for this long are dropped (seconds)
 pub const STALE_AFTER: f64 = 2.0 * 3600.0;
@@ -42,6 +42,8 @@ pub struct Session {
     pub context: String,
     /// `last_message` is a question for the user
     pub asks: bool,
+    /// Everything Claude said (or asked, with its choices), as plain text for the card's detail
+    pub full: String,
     /// The chat's name, when its transcript has one
     pub title: String,
     /// Time of the last event, seconds
@@ -106,6 +108,25 @@ pub struct Sessions {
     last_done: Option<f64>,
 }
 
+/// Every question of an `AskUserQuestion` call with its numbered choices, as plain text
+fn question_detail(input: &serde_json::Value) -> String {
+    let mut out = Vec::new();
+    for q in input.get("questions").and_then(|q| q.as_array()).into_iter().flatten() {
+        if let Some(t) = q.get("question").and_then(|t| t.as_str()) {
+            if !out.is_empty() {
+                out.push(String::new());
+            }
+            out.push(t.trim().to_string());
+        }
+        for (i, o) in q.get("options").and_then(|o| o.as_array()).into_iter().flatten().enumerate() {
+            let label = o.get("label").and_then(|l| l.as_str()).unwrap_or("").trim();
+            let desc = o.get("description").and_then(|l| l.as_str()).unwrap_or("").trim();
+            out.push(if desc.is_empty() { format!("{}. {label}", i + 1) } else { format!("{}. {label}: {desc}", i + 1) });
+        }
+    }
+    out.join("\n")
+}
+
 /// The first question of an `AskUserQuestion` call
 fn question(input: &serde_json::Value) -> Option<String> {
     let q = input.get("questions")?.get(0)?.get("question")?.as_str()?.trim();
@@ -141,6 +162,7 @@ impl Sessions {
             last_message: String::new(),
             context: String::new(),
             asks: false,
+            full: String::new(),
             title: String::new(),
             updated: now,
             pending: Vec::new(),
@@ -169,6 +191,7 @@ impl Sessions {
                 s.activity = SessionState::WaitingInput;
                 s.last_message = question(&ev.tool_input).unwrap_or_else(|| "Claude has a question for you.".into());
                 s.context = "Answer it in the session.".into();
+                s.full = question_detail(&ev.tool_input);
                 s.asks = true;
                 Some(Change::Waiting(id))
             }
@@ -176,6 +199,7 @@ impl Sessions {
                 s.activity = SessionState::WaitingInput;
                 s.last_message = "A plan is ready for you to review.".into();
                 s.context.clear();
+                s.full = ev.tool_input.get("plan").and_then(|p| p.as_str()).map(plain_text).unwrap_or_default();
                 s.asks = true;
                 Some(Change::Waiting(id))
             }
@@ -191,6 +215,7 @@ impl Sessions {
                     if !ev.message.is_empty() {
                         s.last_message = first_line(&ev.message);
                         s.context.clear();
+                        s.full = plain_text(&ev.message);
                     }
                     s.asks = true;
                     Some(Change::Waiting(id))
@@ -201,6 +226,7 @@ impl Sessions {
                 s.activity = SessionState::Done;
                 s.pending.clear();
                 let b = brief(&ev.last_assistant_message);
+                s.full = plain_text(&ev.last_assistant_message);
                 s.last_message = b.headline;
                 s.context = b.context;
                 s.asks = b.question;
@@ -215,6 +241,7 @@ impl Sessions {
                     s.last_message = first_line(&ev.last_assistant_message);
                 }
                 s.context.clear();
+                s.full = plain_text(&ev.last_assistant_message);
                 s.asks = false;
                 Some(Change::Error(id))
             }
@@ -276,6 +303,15 @@ mod tests {
 
     fn ev(name: &str, id: &str) -> HookInput {
         HookInput { hook_event_name: name.into(), session_id: id.into(), cwd: "/Users/me/proj".into(), ..Default::default() }
+    }
+
+    #[test]
+    fn question_detail_lists_the_choices() {
+        let v: serde_json::Value = serde_json::from_str(
+            r#"{"questions":[{"question":"Which DB?","options":[{"label":"SQLite","description":"simple"},{"label":"Postgres"}]}]}"#,
+        )
+        .unwrap();
+        assert_eq!(question_detail(&v), "Which DB?\n1. SQLite: simple\n2. Postgres");
     }
 
     #[test]

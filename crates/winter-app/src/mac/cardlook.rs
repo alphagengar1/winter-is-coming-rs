@@ -6,7 +6,7 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{sel, AllocAnyThread, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSButton, NSColor, NSFocusRingType, NSFont, NSFontAttributeName, NSFontWeightMedium, NSFontWeightRegular,
+    NSButton, NSColor, NSFocusRingType, NSTextView, NSFont, NSFontAttributeName, NSFontWeightMedium, NSFontWeightRegular,
     NSFontWeightSemibold, NSForegroundColorAttributeName, NSLineBreakMode, NSTextField, NSView, NSVisualEffectBlendingMode,
     NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView,
 };
@@ -53,6 +53,8 @@ pub const BUTTON_H: f64 = 22.0;
 const BUTTON_Y: f64 = 12.0;
 /// Height of the dim context line
 const CONTEXT_H: f64 = 15.0;
+/// Height of the scrolling box with everything Claude said
+pub const DETAIL_H: f64 = 150.0;
 
 fn color(c: [f64; 3], a: f64) -> Retained<NSColor> {
     NSColor::colorWithSRGBRed_green_blue_alpha(c[0], c[1], c[2], a)
@@ -200,9 +202,43 @@ pub fn card_view(
     body.setFont(Some(&NSFont::systemFontOfSize_weight(12.0, unsafe { NSFontWeightRegular })));
     body.setTextColor(Some(&color([0.85, 0.87, 0.9], 0.8)));
     body.setMaximumNumberOfLines(body_lines);
-    body.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+    // Wrap onto the allowed lines and end the last one with "…" (truncating-tail mode alone keeps
+    // the text to a single line)
+    body.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
+    if let Some(cell) = body.cell() {
+        cell.setTruncatesLastVisibleLine(true);
+    }
     let mut body_y = BUTTON_Y + BUTTON_H + 8.0;
-    if !text.context.is_empty() {
+    if !text.detail.is_empty() {
+        // Everything Claude said, in a small scrolling box, shown from the end (where it asks)
+        let scroll = NSTextView::scrollableTextView(mtm);
+        scroll.setFrame(NSRect::new(NSPoint::new(PAD, body_y), NSSize::new(tw, DETAIL_H)));
+        scroll.setDrawsBackground(false);
+        scroll.setHasVerticalScroller(true);
+        scroll.setAutohidesScrollers(true);
+        scroll.setWantsLayer(true);
+        if let Some(l) = scroll.layer() {
+            l.setCornerRadius(8.0);
+            l.setBackgroundColor(Some(&color([0.0, 0.0, 0.0], 0.18).CGColor()));
+        }
+        if let Some(doc) = scroll.documentView() {
+            if let Ok(tv) = doc.downcast::<NSTextView>() {
+                tv.setEditable(false);
+                tv.setSelectable(true);
+                tv.setDrawsBackground(false);
+                tv.setTextContainerInset(NSSize::new(6.0, 6.0));
+                tv.setString(&NSString::from_str(&text.detail));
+                tv.setFont(Some(&NSFont::systemFontOfSize_weight(11.5, unsafe { NSFontWeightRegular })));
+                tv.setTextColor(Some(&color([0.88, 0.9, 0.93], 0.88)));
+                {
+                    use objc2_app_kit::NSStandardKeyBindingResponding;
+                    unsafe { tv.scrollToEndOfDocument(None) };
+                }
+            }
+        }
+        fx.addSubview(&scroll);
+        body_y += DETAIL_H + 6.0;
+    } else if !text.context.is_empty() {
         let ctx = label(&text.context, 11.0, unsafe { NSFontWeightRegular }, [0.85, 0.87, 0.9], 0.5, mtm);
         ctx.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
         ctx.setFrame(NSRect::new(NSPoint::new(PAD, body_y), NSSize::new(tw, CONTEXT_H)));

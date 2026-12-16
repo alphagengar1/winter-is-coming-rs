@@ -28,7 +28,7 @@ use super::with_app;
 
 /// Port the hooks post to
 pub const PORT: u16 = 47823;
-const CARD_W: f64 = 340.0;
+const CARD_W: f64 = 380.0;
 const PERMISSION_H: f64 = 120.0;
 const SESSION_H: f64 = 116.0;
 /// A session card with a line of context
@@ -616,13 +616,7 @@ impl Claude {
     fn add_card(&mut self, id: u64, session: &str, kind: CardKind, text: &CardText, buttons: &[(&str, CardAction)]) {
         let mtm = self.mtm;
         let permission = kind == CardKind::Permission;
-        let h = if permission {
-            PERMISSION_H
-        } else if text.context.is_empty() {
-            SESSION_H
-        } else {
-            SESSION_CONTEXT_H
-        };
+        let h = card_height(permission, text);
         let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(CARD_W, h));
         let panel: Retained<CardPanel> = unsafe {
             objc2::msg_send![
@@ -717,6 +711,18 @@ fn open_claude_app_session(id: &str) {
         }
         focus_with_yabai(CLAUDE_APP_BUNDLE);
     });
+}
+
+fn card_height(permission: bool, text: &CardText) -> f64 {
+    if permission {
+        PERMISSION_H
+    } else if !text.detail.is_empty() {
+        SESSION_H + cardlook::DETAIL_H + 22.0
+    } else if text.context.is_empty() {
+        SESSION_H
+    } else {
+        SESSION_CONTEXT_H
+    }
 }
 
 fn reply_placeholder(host: &Host) -> &'static str {
@@ -911,8 +917,11 @@ pub fn snapshot_cards(mtm: MainThreadMarker, prefix: &str) -> i32 {
     use objc2_app_kit::{NSAppearance, NSAppearanceNameDarkAqua, NSBitmapImageFileType, NSView};
     use objc2_foundation::NSDictionary;
     let delegate = Delegate::new(mtm, Default::default());
-    let text = |title: &str, body: &str, context: &str| CardText { title: title.into(), body: body.into(), context: context.into() };
-    let samples: [(&str, CardKind, CardText, Host); 4] = [
+    let text = |title: &str, body: &str, context: &str| CardText { title: title.into(), body: body.into(), context: context.into(), detail: String::new() };
+    let mut long = text("Fix Safari export button", "Should I also add a test for the Safari path, or leave it for the PR review?", "");
+    long.detail = "I found why the export button did nothing in Safari: the download link was created but never added to the page, and Safari ignores clicks on detached links.\n\nWhat I changed:\n• export.ts: append the link to the body before clicking, then remove it\n• Added a fallback that opens the file in a new tab when downloads are blocked\n\nAll 48 existing tests pass. There is no test that runs in Safari yet; adding one needs Playwright's WebKit browser (about 80 MB).\n\nShould I also add a test for the Safari path, or leave it for the PR review?".into();
+    let samples: [(&str, CardKind, CardText, Host); 5] = [
+        ("question-long", CardKind::Question, long, Host::Ghostty),
         (
             "question",
             CardKind::Question,
@@ -926,7 +935,7 @@ pub fn snapshot_cards(mtm: MainThreadMarker, prefix: &str) -> i32 {
     let mut ok = 0;
     for (name, kind, t, host) in samples {
         let permission = kind == CardKind::Permission;
-        let h = if permission { PERMISSION_H } else if t.context.is_empty() { SESSION_H } else { SESSION_CONTEXT_H };
+        let h = card_height(permission, &t);
         let made: Vec<_> = if permission {
             [("Allow", CardAction::Allow), ("Deny", CardAction::Deny), ("Answer in Terminal", CardAction::InTerminal)]
                 .iter()

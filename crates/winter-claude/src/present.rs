@@ -17,6 +17,8 @@ pub struct CardText {
     pub body: String,
     /// A dimmer line under the body: a little of what just happened. May be empty.
     pub context: String,
+    /// Everything Claude said, shown in a scrolling box when it says more than the body. May be empty.
+    pub detail: String,
 }
 
 /// The card for a permission request. `name` is the session's name ([`Session::name`]).
@@ -27,7 +29,7 @@ pub fn permission_card(p: &PendingRequest, name: &str) -> CardText {
     } else {
         format!("Claude wants to {verb}:\n{}", p.summary)
     };
-    CardText { title: name.to_string(), body, context: String::new() }
+    CardText { title: name.to_string(), body, context: String::new(), detail: String::new() }
 }
 
 /// The card for a finished, failed or waiting session. `None` for states that get no card.
@@ -40,7 +42,10 @@ pub fn session_card(s: &Session) -> Option<CardText> {
         SessionState::WaitingInput => msg("Claude is waiting for you."),
         _ => return None,
     };
-    Some(CardText { title: s.name().to_string(), body, context: s.context.clone() })
+    // The detail box is only worth its room when Claude said more than the two lines above it
+    let shown = s.last_message.len() + s.context.len();
+    let detail = if s.full.len() > shown + 40 { s.full.clone() } else { String::new() };
+    Some(CardText { title: s.name().to_string(), body, context: s.context.clone(), detail })
 }
 
 /// One line in the menu's Claude Sessions section
@@ -123,6 +128,7 @@ mod tests {
             last_message: msg.into(),
             context: String::new(),
             asks: false,
+            full: String::new(),
             title: String::new(),
             updated: 0.0,
             pending: vec![],
