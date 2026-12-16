@@ -234,7 +234,8 @@ fn drawing_registers_art_once_and_pushes_expected_sprites() {
     let top = lights::count(1420.0, s.settings.light_spacing) + 1;
     // Each bulb has its own halo and a share of the warm haze along the strand
     assert!(bulbs == top && glows == 2 * bulbs, "bulbs {bulbs}, glows {glows}, top string {top}");
-    assert!(sink.sprites.iter().filter(|p| p.tex == art.light_glow).all(|p| p._pad & 1 == 1));
+    // Light halos blend normally: additive light on the transparent overlay never reaches the screen
+    assert!(sink.sprites.iter().filter(|p| p.tex == art.light_glow).all(|p| p._pad & 1 == 0));
     // Bulbs hang just under the menu bar
     let first = sink.sprites.iter().find(|p| (p.tex == art.bulb || p.tex == art.bulb_big)).unwrap();
     assert!(first.y < 900.0 - 24.0 && first.y > 900.0 - 24.0 - 14.0);

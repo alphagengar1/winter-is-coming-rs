@@ -468,14 +468,17 @@ impl FestiveArt {
                     // Every halo leans warm, like old incandescent Christmas bulbs
                     let w = if halo.is_some() { 0.15 } else { 0.4 };
                     let gc = [0, 1, 2].map(|k| col[k] * (1.0 - w) + WARM_GLOW[k] * w);
-                    let g = Sprite::new(p.0 as f32, (p.1 - 4.0) as f32, size as f32, size as f32, 0, 0).additive();
+                    // Glows blend normally, not additively: the overlay is transparent, and light added
+                    // with zero alpha is dropped when the window is composited, so additive halos
+                    // never reached the screen
+                    let g = Sprite::new(p.0 as f32, (p.1 - 4.0) as f32, size as f32, size as f32, 0, 0);
                     put(sink, g, self.light_glow, layer::FRONT, rgba(gc[0], gc[1], gc[2], alpha));
                     // A soft warm haze shared along the strand
-                    let haze = Sprite::new(p.0 as f32, (p.1 - 6.0) as f32, 70.0, 56.0, 0, 0).additive();
+                    let haze = Sprite::new(p.0 as f32, (p.1 - 6.0) as f32, 70.0, 56.0, 0, 0);
                     put(sink, haze, self.light_glow, layer::FRONT, rgba(WARM_GLOW[0], WARM_GLOW[1], WARM_GLOW[2], 0.3 * level.min(1.0)));
                     if let Some(h) = halo {
                         // ...and a wide, faint bloom around it, so the whole strand lights the menu bar edge
-                        let b = Sprite::new(p.0 as f32, (p.1 - 6.0) as f32, 96.0, 96.0, 0, 0).additive();
+                        let b = Sprite::new(p.0 as f32, (p.1 - 6.0) as f32, 96.0, 96.0, 0, 0);
                         put(sink, b, self.light_glow, layer::FRONT, rgba(col[0], col[1], col[2], 0.3 * h));
                     }
                 }
