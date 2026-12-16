@@ -1,0 +1,11 @@
+[package]
+name = "winter-core"
+version = "0.1.0"
+description = "Pure snow simulation for WinterIsComing: flakes, wind, piles, powder, weather. No platform code."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

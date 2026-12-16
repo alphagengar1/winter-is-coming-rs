@@ -1,0 +1,31 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/winter-core",      # simulation (done, Linux-testable)
+    "crates/winter-platform",  # macOS: displays, windows, Dock, cursor, power, Spaces
+    "crates/winter-render",    # Metal renderer for flakes, powder, piles
+    "crates/winter-audio",     # bells, shimmer, wind ambience output
+    "crates/winter-festive",   # companion art, lights, frost, flyovers, penguin, events, trails
+    "crates/winter-play",      # Play Mode: snowballs and snowman
+    "crates/winter-app",       # binary: menu bar, overlays, frame loop, preferences, bundle
+]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+rust-version = "1.82"
+
+[workspace.dependencies]
+winter-core = { path = "crates/winter-core" }
+winter-platform = { path = "crates/winter-platform" }
+winter-render = { path = "crates/winter-render" }
+winter-audio = { path = "crates/winter-audio" }
+winter-festive = { path = "crates/winter-festive" }
+winter-play = { path = "crates/winter-play" }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
