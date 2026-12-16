@@ -167,8 +167,9 @@ impl Sessions {
             "StopFailure" => {
                 s.activity = SessionState::Error;
                 s.pending.clear();
-                if !ev.message.is_empty() {
-                    s.last_message = first_line(&ev.message);
+                // For StopFailure this field holds the API error text
+                if !ev.last_assistant_message.is_empty() {
+                    s.last_message = first_line(&ev.last_assistant_message);
                 }
                 Some(Change::Error(id))
             }

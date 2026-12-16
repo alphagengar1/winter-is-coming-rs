@@ -8,9 +8,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
-/// The hook events the app listens to
-pub const EVENTS: [&str; 8] =
-    ["SessionStart", "UserPromptSubmit", "PermissionRequest", "PostToolUse", "Notification", "Stop", "StopFailure", "SessionEnd"];
+/// The hook events the app listens to. (`SessionStart` takes only command hooks, so a session first
+/// shows up with its first prompt.)
+pub const EVENTS: [&str; 7] =
+    ["UserPromptSubmit", "PermissionRequest", "PostToolUse", "Notification", "Stop", "StopFailure", "SessionEnd"];
 
 /// Start of every hook URL the app writes (followed by the port)
 pub const URL_PREFIX: &str = "http://127.0.0.1:";
@@ -177,9 +178,13 @@ pub fn connected_token(existing: &str) -> Option<String> {
 /// Write `text` to `path`: the old file is first copied to `settings.json.winter-backup`, and the new
 /// text goes through a temporary file, so a crash never leaves a half-written file.
 pub fn write_with_backup(path: &Path, text: &str) -> io::Result<()> {
+    // A symlinked settings file (dotfile managers) is written where it points, not replaced
+    let resolved = std::fs::canonicalize(path).ok();
+    let path = resolved.as_deref().unwrap_or(path);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
+    let old_permissions = std::fs::metadata(path).ok().map(|m| m.permissions());
     if path.exists() {
         let mut backup = path.as_os_str().to_owned();
         backup.push(".winter-backup");
@@ -189,6 +194,9 @@ pub fn write_with_backup(path: &Path, text: &str) -> io::Result<()> {
     tmp.push(".winter-tmp");
     let tmp = PathBuf::from(tmp);
     std::fs::write(&tmp, text)?;
+    if let Some(p) = old_permissions {
+        std::fs::set_permissions(&tmp, p)?;
+    }
     std::fs::rename(&tmp, path)
 }
 
@@ -285,6 +293,25 @@ mod tests {
         write_with_backup(&p, "{\"a\":1}\n").unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "{\"a\":1}\n");
         assert_eq!(std::fs::read_to_string(dir.join("settings.json.winter-backup")).unwrap(), "{}\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_follows_symlink_and_keeps_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("winter-claude-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let real = dir.join("real.json");
+        std::fs::write(&real, "{}").unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let link = dir.join("settings.json");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        write_with_backup(&link, "{\"a\":1}").unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "{\"a\":1}");
+        assert_eq!(std::fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o600);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

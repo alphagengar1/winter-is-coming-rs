@@ -15,7 +15,7 @@ Ghostty. Later seasons replace the look; the status core stays.
 
 - Approach 1 (chosen 2026-12-16): Claude Code `type: "http"` hooks post to a server inside the app
   on `127.0.0.1`. Approach 2 (a helper command) is the fallback if header detection fails.
-- Hooks: `SessionStart`, `UserPromptSubmit`, `PermissionRequest`, `PostToolUse`, `Notification`,
+- Hooks (`SessionStart` dropped in the build: it takes only command hooks): `UserPromptSubmit`, `PermissionRequest`, `PostToolUse`, `Notification`,
   `Stop`, `StopFailure`, `SessionEnd`. Each sends a token header and `TERM_PROGRAM` and
   `CLAUDE_CODE_ENTRYPOINT` through `allowedEnvVars`.
 - Connect / Disconnect in Preferences merge into and remove from `~/.claude/settings.json`, with a

@@ -50,6 +50,10 @@ impl Default for ServerOptions {
 }
 
 const MAX_HEADER: usize = 16 * 1024;
+
+/// Tools whose "allow" must carry the user's answer (`updatedInput`): a card cannot give one, so
+/// these go straight back to Claude Code
+pub const ANSWER_IN_CLAUDE: [&str; 2] = ["AskUserQuestion", "ExitPlanMode"];
 const MAX_BODY: usize = 1024 * 1024;
 
 struct Shared {
@@ -256,7 +260,10 @@ fn handle(s: &Shared, mut stream: TcpStream) {
     }
     let host = Host::from_headers(req.header(TERM_HEADER), req.header(ENTRY_HEADER));
 
-    if input.hook_event_name != "PermissionRequest" || !s.cards.load(Ordering::Acquire) {
+    if input.hook_event_name != "PermissionRequest"
+        || !s.cards.load(Ordering::Acquire)
+        || ANSWER_IN_CLAUDE.contains(&input.tool_name.as_str())
+    {
         respond(&mut stream, "200 OK", b"");
         (s.notify)(ServerMsg::Event(input, host));
         return;
@@ -276,8 +283,13 @@ fn handle(s: &Shared, mut stream: TcpStream) {
     };
     let (tx, rx) = mpsc::channel();
     if let Ok(mut w) = s.waiting.lock() {
-        w.insert(id, tx);
+        w.insert(id, tx.clone());
     }
+    // Cards may have been switched off between the check above and now
+    if !s.cards.load(Ordering::Acquire) {
+        let _ = tx.send(Decision::Release);
+    }
+    drop(tx);
     (s.notify)(ServerMsg::Event(input, host));
     (s.notify)(ServerMsg::Permission(pending));
 
@@ -452,6 +464,16 @@ mod tests {
         let (s, rx) = server(fast());
         s.set_cards_enabled(false);
         let (status, body) = reply(send(s.port(), "PermissionRequest", PERM, AUTH));
+        assert!(status.contains("200"));
+        assert!(body.is_empty());
+        assert!(matches!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), ServerMsg::Event(..)));
+    }
+
+    #[test]
+    fn questions_go_back_to_claude() {
+        let (s, rx) = server(fast());
+        let q = r#"{"hook_event_name":"PermissionRequest","session_id":"s1","tool_name":"AskUserQuestion","tool_input":{}}"#;
+        let (status, body) = reply(send(s.port(), "PermissionRequest", q, AUTH));
         assert!(status.contains("200"));
         assert!(body.is_empty());
         assert!(matches!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), ServerMsg::Event(..)));

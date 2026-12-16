@@ -144,6 +144,8 @@ pub struct App {
     pub claude: Claude,
     /// Number shown beside the menu-bar icon (sessions waiting for the user)
     shown_attention: usize,
+    /// Session ids in the order the menu listed them when it last opened
+    menu_sessions: Vec<String>,
 }
 
 /// `~/Library/Application Support/WinterIsComing/settings.v3.json`
@@ -212,6 +214,7 @@ impl App {
             trimmed_heap: false,
             claude,
             shown_attention: 0,
+            menu_sessions: Vec::new(),
         }
     }
 
@@ -600,7 +603,8 @@ impl App {
         menu.addItem(&self.item("Play Mode (Snowballs)", MenuAction::TogglePlay, "", self.model.play_mode()));
         menu.addItem(&self.item("Clear Snow", MenuAction::ClearSnow, "c", false));
         menu.addItem(&sep());
-        if self.claude.connected() {
+        self.menu_sessions.clear();
+        if self.claude.listening() {
             let header = self.item("Claude Sessions", MenuAction::None, "", false);
             unsafe { header.setAction(None) };
             header.setEnabled(false);
@@ -617,6 +621,7 @@ impl App {
                 it.setIndentationLevel(1);
                 menu.addItem(&it);
             }
+            self.menu_sessions = list.iter().take(100).map(|s| s.id.clone()).collect();
             menu.addItem(&sep());
         }
         menu.addItem(&self.item("Preferences…", MenuAction::Preferences, ",", false));
@@ -666,7 +671,9 @@ impl App {
                 return;
             }
             MenuAction::ClaudeSession(i) => {
-                self.claude.jump_to_index(i);
+                if let Some(id) = self.menu_sessions.get(i) {
+                    self.claude.jump(id);
+                }
                 return;
             }
             MenuAction::None => return,

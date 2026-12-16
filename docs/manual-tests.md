@@ -227,7 +227,7 @@ Use Show an Event Now repeatedly; it cycles through them in this order.
 
 Run these first: they check what the Linux tests cannot.
 
-- [ ] Preferences → Claude → Connect Claude Code: `~/.claude/settings.json` gets eight `winter-claude` hook entries, a `settings.json.winter-backup` appears next to it, and other hooks are still there. The status line says "Connected".
+- [ ] Preferences → Claude → Connect Claude Code: `~/.claude/settings.json` gets seven `winter-claude` hook entries, a `settings.json.winter-backup` appears next to it, and other hooks are still there. The status line says "Connected".
 - [ ] In Ghostty, start `claude` in a project and ask for a command that needs permission. A card appears at the top right with the command, Allow, Deny, Answer in Terminal and Open. Its title ends with "Ghostty" (if it says "Claude Code", the `TERM_PROGRAM` header did not arrive: tell the thread).
 - [ ] Does Ghostty show its own prompt while the card is up? Note yes or no. Allow on the card: the command runs. Answer in Terminal: the Ghostty prompt takes over and the card closes.
 - [ ] Answer a request in Ghostty while the card is up: the card closes within a second.

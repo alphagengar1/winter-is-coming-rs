@@ -76,6 +76,8 @@ struct Card {
     panel: Retained<NSPanel>,
     height: f64,
     timer: Option<Retained<NSTimer>>,
+    /// Session cards close at this time (the timer does it; `prune` catches a missed one)
+    expires: Option<Instant>,
 }
 
 impl Card {
@@ -102,6 +104,8 @@ pub struct Claude {
     hot_keys: HotKeys,
     cards_on: bool,
     hot_keys_on: bool,
+    /// The app's hooks are in Claude Code's settings (even when the server could not start)
+    hooks_installed: bool,
     /// Why the server is not running, for the Preferences tab
     pub problem: Option<String>,
 }
@@ -153,6 +157,7 @@ impl Claude {
             hot_keys: HotKeys::default(),
             cards_on: true,
             hot_keys_on: true,
+            hooks_installed: false,
             problem: None,
         }
     }
@@ -161,7 +166,13 @@ impl Claude {
         self.clock.elapsed().as_secs_f64()
     }
 
+    /// The app's hooks are in Claude Code's settings: Preferences offers Disconnect
     pub fn connected(&self) -> bool {
+        self.hooks_installed || self.server.is_some()
+    }
+
+    /// The server is running and sessions are tracked
+    pub fn listening(&self) -> bool {
         self.server.is_some()
     }
 
@@ -208,6 +219,7 @@ impl Claude {
         let (Some(port), Some(token)) = (settings_file::connected_port(&text), settings_file::connected_token(&text)) else {
             return;
         };
+        self.hooks_installed = true;
         self.start_server(port, token);
     }
 
@@ -216,6 +228,7 @@ impl Claude {
         let token = new_token();
         let new = settings_file::connect(text.as_deref(), PORT, &token).map_err(|e| e.to_string())?;
         settings_file::write_with_backup(&path, &new).map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+        self.hooks_installed = true;
         if let Some(mut old) = self.server.take() {
             old.stop();
         }
@@ -229,6 +242,7 @@ impl Claude {
             let new = settings_file::disconnect(&text).map_err(|e| e.to_string())?;
             settings_file::write_with_backup(&path, &new).map_err(|e| format!("Could not write {}: {e}", path.display()))?;
         }
+        self.hooks_installed = false;
         if let Some(mut server) = self.server.take() {
             server.stop();
         }
@@ -315,12 +329,17 @@ impl Claude {
                 }
             }
             ServerMsg::Permission(p) => {
-                self.sessions.add_pending(&p.session_id, &p.cwd, p.host.clone(), p.id, now);
-                if self.cards_on {
-                    self.close_session_cards(&p.session_id, false);
-                    self.show_permission_card(&p);
-                    self.sound(st, "Glass");
+                if !self.cards_on {
+                    // Cards went off while this request came in: Claude Code asks itself
+                    if let Some(server) = &self.server {
+                        server.answer(p.id, Decision::Release);
+                    }
+                    return;
                 }
+                self.sessions.add_pending(&p.session_id, &p.cwd, p.host.clone(), p.id, now);
+                self.close_session_cards(&p.session_id, false);
+                self.show_permission_card(&p);
+                self.sound(st, "Glass");
                 self.requests.insert(p.id, p);
             }
             ServerMsg::PermissionGone(id) => {
@@ -335,6 +354,10 @@ impl Claude {
     pub fn prune(&mut self) {
         let now = self.now();
         self.sessions.prune(now);
+        let late: Vec<u64> = self.cards.iter().filter(|c| c.expires.is_some_and(|t| Instant::now() >= t)).map(|c| c.id).collect();
+        for id in late {
+            self.close_card(id);
+        }
     }
 
     // MARK: Look
@@ -419,12 +442,7 @@ impl Claude {
         }
     }
 
-    /// The n-th session in the menu
-    pub fn jump_to_index(&self, i: usize) {
-        if let Some(id) = self.sessions.list().get(i).map(|s| s.id.clone()) {
-            self.jump(&id);
-        }
-    }
+
 
     // MARK: Cards
 
@@ -460,14 +478,34 @@ impl Claude {
         let t = unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(SESSION_CARD_SECONDS, false, &block) };
         if let Some(c) = self.cards.iter_mut().find(|c| c.id == id) {
             c.timer = Some(t);
+            c.expires = Some(Instant::now() + std::time::Duration::from_secs_f64(SESSION_CARD_SECONDS));
         }
     }
 
     /// Close the cards of `session`: its done and waiting cards, and with `all` its permission cards too
+    /// Permission cards closed this way hand their request back to Claude Code, so it never waits on a
+    /// card that is gone.
     fn close_session_cards(&mut self, session: &str, all: bool) {
-        let ids: Vec<u64> = self.cards.iter().filter(|c| c.session == session && (all || !c.permission)).map(|c| c.id).collect();
-        for id in ids {
+        let ids: Vec<(u64, bool)> =
+            self.cards.iter().filter(|c| c.session == session && (all || !c.permission)).map(|c| (c.id, c.permission)).collect();
+        for (id, permission) in ids {
+            if permission {
+                if let Some(server) = &self.server {
+                    server.answer(id, Decision::Release);
+                }
+                self.requests.remove(&id);
+            }
             self.close_card(id);
+        }
+        if all {
+            // Requests of this session that never got a card (cards off, or more than fit)
+            let open: Vec<u64> = self.requests.values().filter(|r| r.session_id == session).map(|r| r.id).collect();
+            for id in open {
+                if let Some(server) = &self.server {
+                    server.answer(id, Decision::Release);
+                }
+                self.requests.remove(&id);
+            }
         }
     }
 
@@ -558,7 +596,7 @@ impl Claude {
         fx.addSubview(&open);
 
         panel.setContentView(Some(&fx));
-        self.cards.push(Card { id, session: session.to_string(), permission, panel, height: h, timer: None });
+        self.cards.push(Card { id, session: session.to_string(), permission, panel, height: h, timer: None, expires: None });
         self.layout();
     }
 
@@ -578,7 +616,9 @@ impl Claude {
         let v = screen.visibleFrame();
         let mut top = v.origin.y + v.size.height - MARGIN;
         let x = v.origin.x + v.size.width - CARD_W - MARGIN;
-        for (n, c) in self.cards.iter().rev().enumerate() {
+        // Newest first, permission cards ahead of session cards, so a request is never hidden
+        let order = self.cards.iter().rev().filter(|c| c.permission).chain(self.cards.iter().rev().filter(|c| !c.permission));
+        for (n, c) in order.enumerate() {
             if n >= MAX_CARDS {
                 c.panel.orderOut(None);
                 continue;

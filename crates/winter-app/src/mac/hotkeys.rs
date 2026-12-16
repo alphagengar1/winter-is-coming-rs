@@ -29,7 +29,7 @@ extern "C" {
     fn InstallEventHandler(
         target: *mut c_void,
         handler: Handler,
-        count: u32,
+        count: usize,
         list: *const EventTypeSpec,
         user_data: *mut c_void,
         out_ref: *mut *mut c_void,
