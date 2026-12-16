@@ -326,7 +326,7 @@ fn each_status_has_its_own_colour() {
     };
     let t = s.time;
 
-    // Done: green (the green and yellow swap is only for the pop-up), no blue, no red
+    // Done: green and yellow, no blue, no red
     let done = bulbs(&s, StatusGlow::Done { since: t - 1.0 });
     assert!(done.iter().any(|c| c[1] > c[0] && c[1] > c[2]), "some green: {done:?}");
     assert!(done.iter().all(|c| c[1] > c[2]), "never blue: {done:?}");

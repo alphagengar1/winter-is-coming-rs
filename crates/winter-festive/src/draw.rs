@@ -97,7 +97,7 @@ fn twinkle(index: usize, time: f64) -> f64 {
 }
 
 /// Seconds the strand flickers when a Claude card pops up
-pub const ALERT_SECS: f64 = 2.2;
+pub const ALERT_SECS: f64 = 5.0;
 /// Warm incandescent light, mixed into every halo for the Christmas glow
 const WARM_GLOW: [f64; 3] = [1.0, 0.72, 0.38];
 
@@ -150,8 +150,8 @@ impl StatusGlow {
             StatusGlow::None | StatusGlow::Working => None,
             StatusGlow::Waiting => Some(StatusBulb { color: AMBER, level: 0.75 + 0.25 * breath, glow: 0.6 + 0.4 * breath }),
             StatusGlow::Input => Some(StatusBulb { color: SKY, level: 0.75 + 0.25 * breath, glow: 0.6 + 0.4 * breath }),
-            // Steady green until the card is read
-            StatusGlow::Unread => Some(StatusBulb { color: HAPPY[0], level: 0.95, glow: 0.6 }),
+            // Green and yellow, held still, until the card is read
+            StatusGlow::Unread => Some(StatusBulb { color: HAPPY[index % HAPPY.len()], level: 0.95, glow: 0.6 }),
             StatusGlow::Done { since } => {
                 let t = time - since;
                 if !(0.0..DONE_BLINK).contains(&t) {
@@ -159,9 +159,9 @@ impl StatusGlow {
                 }
                 // Happy green and gold, then a soft fade back
                 let fade = fade_out(t);
-                // One colour along the strand: the green and yellow swap is only for the pop-up
-                let color = HAPPY[0];
-                let _ = (level, index);
+                // Green and yellow, bulb by bulb, held still (the swapping is only for the pop-up)
+                let color = HAPPY[index % HAPPY.len()];
+                let _ = level;
                 Some(StatusBulb { color, level: fade, glow: fade })
             }
             StatusGlow::Error { since } => {
