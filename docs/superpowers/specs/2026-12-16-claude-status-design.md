@@ -35,11 +35,13 @@ Ghostty. Later seasons replace the look; the status core stays.
   the event, also when Christmas Lights are Off: green and gold for done and red for an error (4 s,
   then a fade back), a slow amber breath while a permission request waits, a slow blue breath while
   a question waits. Working shows nothing. Cards are small and still: a dark card, a coloured dot
-  and label, the text and plain buttons. The snowman is original flat pixel art in a warm,
-  Claude-like palette (clay orange, cream, ink). A count beside the menu-bar icon; a "Claude Sessions" menu section; a
+  and label, the text and plain buttons. The pet is Clawd, Anthropic's character, rendered at
+  start from the SVG files of the user's own Clawd on Desk install (no Clawd art in this repo), with
+  the app's own pixel Santa cap. Without Clawd on Desk there is no pet. A count beside the menu-bar icon; a "Claude Sessions" menu section; a
   system sound on request and on done; Mute All Sound mutes it.
 - Status, cards and the server keep working while snow is paused.
-- No code or art from Clawd on Desk (AGPL-3.0 / all rights reserved). The app stays MIT.
+- No code or art from Clawd on Desk (AGPL-3.0 / all rights reserved) in this repo. The app reads
+  the Clawd SVGs from the installed app at run time. The app stays MIT.
 
 ## Risks to test on the Mac first
 

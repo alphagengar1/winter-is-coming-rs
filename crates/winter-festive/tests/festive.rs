@@ -16,7 +16,7 @@ struct Sim {
     settings: AppSettings,
     time: f64,
     status: StatusGlow,
-    snowman: SnowmanMood,
+    pet: PetMood,
 }
 
 impl Sim {
@@ -37,7 +37,7 @@ impl Sim {
             settings,
             time: 0.0,
             status: StatusGlow::None,
-            snowman: SnowmanMood::Hidden,
+            pet: PetMood::Hidden,
         }
     }
 
@@ -65,7 +65,7 @@ impl Sim {
             surfaces: &self.surfaces,
             wind: &self.wind,
             status: self.status,
-            snowman: self.snowman,
+            pet: self.pet,
         }
     }
 
@@ -204,10 +204,9 @@ fn drawing_registers_art_once_and_pushes_expected_sprites() {
     let mut s = Sim::new();
     let mut sink = RecordingSink::default();
     let art = FestiveArt::register(&mut sink);
-    assert_eq!(sink.slots.len(), 18); // 12 festive textures + the Claude snowman, its arm and 4 bubbles
+    assert_eq!(sink.slots.len(), 17); // 12 festive textures + the Santa cap and 4 bubbles for the Claude pet
     let atlas_bytes: u32 = sink.slots.iter().map(|(_, w, h)| w * h * 4).sum();
-    // The pixel-art snowman is drawn at 6 texels per art pixel so it stays crisp (about 52 KB)
-    assert!(atlas_bytes < 360_000, "festive art uses {atlas_bytes} bytes");
+    assert!(atlas_bytes < 320_000, "festive art uses {atlas_bytes} bytes");
 
     // Nothing on: nothing drawn
     art.draw(&mut sink, &s.festive, &s.view());
@@ -363,41 +362,62 @@ fn status_halo_is_a_little_bigger_than_a_plain_twinkle() {
     assert!(biggest(StatusGlow::Waiting) > plain);
 }
 
+/// A stand-in for a Clawd on Desk SVG (the real art is not in this repo): a clay-orange body on the
+/// Clawd grid
+const PET_FIXTURE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-15 -25 45 45" width="500" height="500">
+  <rect x="2" y="6" width="11" height="7" fill="#DE886D"/>
+  <rect x="3" y="13" width="9" height="2" fill="#DE886D"/>
+</svg>"##;
+
 #[test]
-fn snowman_shows_claude_status_on_the_main_display() {
+fn claude_pet_shows_status_on_the_main_display() {
     let mut s = Sim::new();
     let mut sink = RecordingSink::default();
-    let art = FestiveArt::register(&mut sink);
+    let mut art = FestiveArt::register(&mut sink);
     s.step(&CursorState::default());
     let count = |sink: &RecordingSink, tex: u16| sink.sprites.iter().filter(|p| p.tex == tex).count();
 
+    // Without Clawd on Desk art there is no pet, even when connected
+    s.pet = PetMood::Idle;
     sink.sprites.clear();
     art.draw(&mut sink, &s.festive, &s.view());
-    assert_eq!(count(&sink, art.snowman), 0, "hidden until Claude Code is connected");
+    assert_eq!(count(&sink, art.cap), 0, "no art, no pet");
 
-    s.snowman = SnowmanMood::Idle;
+    let img = winter_festive::pet::render(PET_FIXTURE.as_bytes()).unwrap();
+    let poses = (0..5).map(|_| winter_festive::pet::PetImage { w_px: img.w_px, h_px: img.h_px, rgba: img.rgba.clone(), feet: img.feet, head: img.head }).collect();
+    art.register_pet(&mut sink, &winter_festive::pet::PetArt { poses });
+
+    s.pet = PetMood::Hidden;
     sink.sprites.clear();
     art.draw(&mut sink, &s.festive, &s.view());
-    assert_eq!(count(&sink, art.snowman), 1);
-    assert_eq!(count(&sink, art.snowman_arm), 2);
+    assert_eq!(count(&sink, art.pet[0]), 0, "hidden until Claude Code is connected");
+
+    s.pet = PetMood::Idle;
+    sink.sprites.clear();
+    art.draw(&mut sink, &s.festive, &s.view());
+    assert_eq!(count(&sink, art.pet[0]), 1);
+    assert_eq!(count(&sink, art.cap), 1, "a Santa cap");
     assert!(art.bubbles.iter().all(|b| count(&sink, *b) == 0), "no bubble while idle");
-    let body = sink.sprites.iter().find(|p| p.tex == art.snowman).unwrap();
+    let body = sink.sprites.iter().find(|p| p.tex == art.pet[0]).unwrap();
     assert!(body.layer == layer::FRONT && body.x > 1300.0 && body.y < 120.0, "bottom right: {} {}", body.x, body.y);
+    let cap = sink.sprites.iter().find(|p| p.tex == art.cap).unwrap();
+    assert!(cap.y > body.y, "the cap is above the feet");
 
-    for (mood, bubble) in [
-        (SnowmanMood::Waiting, art.bubbles[0]),
-        (SnowmanMood::Done { since: s.time }, art.bubbles[1]),
-        (SnowmanMood::Error { since: s.time }, art.bubbles[2]),
-        (SnowmanMood::Working, art.bubbles[3]),
+    for (mood, pose, bubble) in [
+        (PetMood::Working, 1, art.bubbles[3]),
+        (PetMood::Waiting, 2, art.bubbles[0]),
+        (PetMood::Done { since: s.time }, 3, art.bubbles[1]),
+        (PetMood::Error { since: s.time }, 4, art.bubbles[2]),
     ] {
-        s.snowman = mood;
+        s.pet = mood;
         sink.sprites.clear();
         art.draw(&mut sink, &s.festive, &s.view());
+        assert_eq!(count(&sink, art.pet[pose]), 1, "{mood:?}");
         assert_eq!(count(&sink, bubble), 1, "{mood:?}");
     }
 
     // Old news: back to idle
-    s.snowman = SnowmanMood::Done { since: s.time - SNOWMAN_NEWS - 1.0 };
+    s.pet = PetMood::Done { since: s.time - PET_NEWS - 1.0 };
     sink.sprites.clear();
     art.draw(&mut sink, &s.festive, &s.view());
     assert!(art.bubbles.iter().all(|b| count(&sink, *b) == 0));
@@ -405,8 +425,8 @@ fn snowman_shows_claude_status_on_the_main_display() {
     // Not on a second display
     let mut v = s.view();
     v.display = Rect::new(1440.0, 0.0, 1280.0, 800.0);
-    v.snowman = SnowmanMood::Waiting;
+    v.pet = PetMood::Waiting;
     sink.sprites.clear();
     art.draw(&mut sink, &s.festive, &v);
-    assert_eq!(count(&sink, art.snowman), 0);
+    assert_eq!(count(&sink, art.cap), 0);
 }

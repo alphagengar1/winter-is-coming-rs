@@ -19,7 +19,7 @@ use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
 use winter_claude::present::{self, CardText, CLAUDE_APP_BUNDLE, GHOSTTY_BUNDLE};
 use winter_claude::{settings_file, Change, SessionState, Decision, Host, PendingRequest, Server, ServerMsg, Sessions};
 use winter_core::AppSettings;
-use winter_festive::{SnowmanMood, StatusGlow, DONE_BLINK, SNOWMAN_NEWS};
+use winter_festive::{PetMood, StatusGlow, DONE_BLINK, PET_NEWS};
 
 use super::cardlook::{self, CardKind};
 use super::delegate::Delegate;
@@ -385,26 +385,26 @@ impl Claude {
         }
     }
 
-    /// What the snowman shows at model time `model_time`
-    pub fn snowman(&self, model_time: f64, enabled: bool) -> SnowmanMood {
+    /// What the Claude pet shows at model time `model_time`
+    pub fn pet(&self, model_time: f64, enabled: bool) -> PetMood {
         if !enabled || !self.listening() {
-            return SnowmanMood::Hidden;
+            return PetMood::Hidden;
         }
         if self.attention() > 0 {
-            return SnowmanMood::Waiting;
+            return PetMood::Waiting;
         }
-        let recent = |t: Option<Instant>| t.map(|t| t.elapsed().as_secs_f64()).filter(|e| *e < SNOWMAN_NEWS);
+        let recent = |t: Option<Instant>| t.map(|t| t.elapsed().as_secs_f64()).filter(|e| *e < PET_NEWS);
         // The most recent news wins
         match (recent(self.done_at), recent(self.error_at)) {
-            (Some(d), Some(e)) if e < d => return SnowmanMood::Error { since: model_time - e },
-            (Some(d), _) => return SnowmanMood::Done { since: model_time - d },
-            (None, Some(e)) => return SnowmanMood::Error { since: model_time - e },
+            (Some(d), Some(e)) if e < d => return PetMood::Error { since: model_time - e },
+            (Some(d), _) => return PetMood::Done { since: model_time - d },
+            (None, Some(e)) => return PetMood::Error { since: model_time - e },
             _ => {}
         }
         if self.sessions.summary().working > 0 {
-            SnowmanMood::Working
+            PetMood::Working
         } else {
-            SnowmanMood::Idle
+            PetMood::Idle
         }
     }
 

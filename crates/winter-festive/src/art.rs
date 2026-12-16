@@ -153,20 +153,18 @@ pub fn hat() -> Canvas {
     c
 }
 
-/// Side of one pixel of the Claude snowman, its arms and its bubbles (pt). The art is flat pixel
-/// art; drawn at 1x so each art pixel lands on whole screen pixels and stays crisp.
+/// Side of one pixel of the Santa cap and the bubbles (pt): the same as one unit of the Claude pet
+/// (see `pet::PT_PER_UNIT`), so they line up with its pixels
 pub const PIX: f64 = 3.0;
-/// Size of the Claude snowman texture (pt): the bottom centre sits on the snow
-pub const SNOWMAN: (f64, f64) = (15.0 * PIX, 24.0 * PIX);
-/// Size of one snowman arm texture (pt), drawn from its shoulder end at the left
-pub const SNOWMAN_ARM: (f64, f64) = (4.0 * PIX, 2.0 * PIX);
-/// Side of a snowman speech bubble (pt)
+/// Size of the Santa cap texture (pt): 13 x 7 pixels, the bottom centre on the pet's head
+pub const SANTA_CAP: (f64, f64) = (13.0 * PIX, 7.0 * PIX);
+/// Side of a status speech bubble (pt)
 pub const BUBBLE: f64 = 7.0 * PIX;
 
 /// Warm palette in the spirit of Claude's own colours: clay orange, warm cream and a warm ink.
 /// Original art; no shapes are taken from any Anthropic logo or mascot.
 const CLAY: Rgba = Rgba::rgb(0.85, 0.47, 0.34);
-const CLAY_DARK: Rgba = Rgba::rgb(0.70, 0.36, 0.25);
+const SANTA_RED: Rgba = Rgba::rgb(0.82, 0.16, 0.16);
 const SNOW_CREAM: Rgba = Rgba::rgb(0.98, 0.96, 0.92);
 const SNOW_CREAM_SHADE: Rgba = Rgba::rgb(0.88, 0.85, 0.80);
 const INK: Rgba = Rgba::rgb(0.20, 0.18, 0.16);
@@ -187,49 +185,25 @@ fn pixels(c: &mut Canvas, rows: &[&str], palette: &[(char, Rgba)]) {
     }
 }
 
-/// The snowman that shows Claude Code session status, as flat pixel art: two chunky snow blocks,
-/// a clay-orange beanie and scarf, two ink eyes. Arms are separate textures.
-pub fn snowman() -> Canvas {
-    let mut c = canvas(SNOWMAN.0, SNOWMAN.1);
+/// A pixel Santa cap (13 x 7 pixels) for the Claude pet: a red cone that flops to the right, a
+/// white pompom and a white brim with a cool shade under it
+pub fn santa_cap() -> Canvas {
+    let mut c = canvas(SANTA_CAP.0, SANTA_CAP.1);
     #[rustfmt::skip]
     let rows = [
-        "......ooo......",
-        ".....ccccc.....",
-        "....ccccccc....",
-        "...ccccccccc...",
-        "...ddddddddd...",
-        "...wwwwwwwww...",
-        "...wwwwwwwww...",
-        "...wwkwwwkww...",
-        "...wwkwwwkww...",
-        "...wwwwwwwww...",
-        "...swwwwwwww...",
-        "..ccccccccccc..",
-        "..cccccccdccc..",
-        ".wwwwwwwwccwww.",
-        ".wwwwwwwwccwww.",
-        ".wwwwwwwwwwwww.",
-        ".swwwwwwwwwwww.",
-        ".swwwwwwwwwwww.",
-        ".swwwwwwwwwwww.",
-        ".swwwwwwwwwwww.",
-        ".sswwwwwwwwwww.",
-        "..sswwwwwwwww..",
-        "...sssssssss...",
-        "...............",
+        "..........oo.",
+        "......rrrroo.",
+        ".....rrrrr...",
+        "...rrrrrrr...",
+        "..rrrrrrrrr..",
+        "wwwwwwwwwwwww",
+        "sssssssssssss",
     ];
-    pixels(&mut c, &rows, &[('w', SNOW_CREAM), ('s', SNOW_CREAM_SHADE), ('c', CLAY), ('d', CLAY_DARK), ('k', INK), ('o', SNOW_CREAM)]);
+    pixels(&mut c, &rows, &[('r', SANTA_RED), ('o', SNOW_CREAM), ('w', SNOW_CREAM), ('s', SNOW_CREAM_SHADE)]);
     c
 }
 
-/// A short ink arm (4 x 2 pixels), shoulder at the left middle, with a raised finger
-pub fn snowman_arm() -> Canvas {
-    let mut c = canvas(SNOWMAN_ARM.0, SNOWMAN_ARM.1);
-    pixels(&mut c, &["...k", "kkkk"], &[('k', INK)]);
-    c
-}
-
-/// What a snowman speech bubble says
+/// What a status speech bubble says
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BubbleMark {
     /// A permission request or a question waits

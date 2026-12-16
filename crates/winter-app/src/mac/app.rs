@@ -458,14 +458,21 @@ impl App {
         }
 
         let status = self.claude.glow(self.model.time());
-        let snowman = self.claude.snowman(self.model.time(), self.settings.claude_snowman);
+        let pet = self.claude.pet(self.model.time(), self.settings.claude_snowman);
         let Some(o) = self.overlays.iter_mut().find(|o| o.id == id) else { return };
         let model = &mut self.model;
         let light = model.light_background();
         // Only the drawing counts as render time (the model step is measured on its own)
         let t0 = Instant::now();
         let mut f = o.renderer.begin(&mut self.gpu);
-        let festive_art = *self.festive_art.get_or_insert_with(|| FestiveArt::register(&mut f));
+        let festive_art = *self.festive_art.get_or_insert_with(|| {
+            let mut art = FestiveArt::register(&mut f);
+            // The Claude pet comes from the user's own Clawd on Desk app, when it is installed
+            if let Some(pet) = winter_festive::pet::load(std::path::Path::new(winter_festive::pet::CLAWD_SVG_DIR)) {
+                art.register_pet(&mut f, &pet);
+            }
+            art
+        });
         let play_art = self.play_art.get_or_insert_with(|| PlayArt::register(&mut f));
         if let Some(d) = model.display(id) {
             f.flakes(d.flakes.flakes(), light);
@@ -481,7 +488,7 @@ impl App {
             surfaces: &model.surfaces,
             wind: &model.wind,
             status,
-            snowman,
+            pet,
         };
         festive_art.draw_scene(&mut f, &model.festive, &view);
         let cursor = (model.cursor.x, model.cursor.y);
@@ -503,7 +510,7 @@ impl App {
             surfaces: &model.surfaces,
             wind: &model.wind,
             status,
-            snowman,
+            pet,
         };
         let mut f = o.strip.begin(&mut self.gpu);
         festive_art.draw_lights(&mut f, &view);

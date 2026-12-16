@@ -8,6 +8,7 @@
 //! Trail sparkles, glows and the shooting star are powder grains; the renderer draws those.
 
 use crate::art;
+use crate::pet;
 use crate::controller::{Festive, BASE_SCALE, FLYOVER_SIZE};
 use crate::raster::Canvas;
 use crate::xform::Affine;
@@ -28,34 +29,33 @@ pub struct DisplayView<'a> {
     pub wind: &'a WindField,
     /// Claude Code session status shown on the light strand
     pub status: StatusGlow,
-    /// Claude Code session status shown by the snowman
-    pub snowman: SnowmanMood,
+    /// Claude Code session status shown by the Claude pet
+    pub pet: PetMood,
 }
 
-/// What the Claude snowman in the bottom-right corner of the main display shows
+/// What the Claude pet in the bottom-right corner of the main display shows
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub enum SnowmanMood {
+pub enum PetMood {
     /// Not connected to Claude Code, or switched off
     #[default]
     Hidden,
-    /// Connected, nothing going on: stands still and breathes
+    /// Connected, nothing going on: stands and bobs a little
     Idle,
-    /// A session is working: arms busy, a "…" bubble
+    /// A session is working: the working pose, a "…" bubble
     Working,
-    /// A permission request or a question waits: waves, an amber "!" bubble
+    /// A permission request or a question waits: the alert pose, an orange "!" bubble
     Waiting,
-    /// A session finished at `since` (same clock as [`DisplayView::time`]): hops, a green tick
+    /// A session finished at `since` (same clock as [`DisplayView::time`]): the happy pose, two
+    /// small hops, a green tick
     Done { since: f64 },
-    /// A session stopped with an error at `since`: droops, a red "!" bubble
+    /// A session stopped with an error at `since`: the error pose, a red "!" bubble
     Error { since: f64 },
 }
 
-/// Seconds the snowman celebrates or droops after a session ends
-pub const SNOWMAN_NEWS: f64 = 8.0;
-/// Drawn size of the snowman against its texture
-pub const SNOWMAN_SCALE: f64 = 1.0;
-/// Distance of the snowman's centre from the right edge of the display (pt)
-pub const SNOWMAN_INSET: f64 = 56.0;
+/// Seconds the pet shows a finished session or an error
+pub const PET_NEWS: f64 = 8.0;
+/// Distance of the pet's centre from the right edge of the display (pt)
+pub const PET_INSET: f64 = 56.0;
 
 /// Claude Code session status on the light strand under the menu bar. Each event has its own
 /// colour and glow. Done, waiting and error show even when the Christmas lights are off: a short
@@ -166,8 +166,16 @@ pub struct FestiveArt {
     pub light_glow: u16,
     pub solid: u16,
     pub frost: [u16; 3],
-    pub snowman: u16,
-    pub snowman_arm: u16,
+    /// The Claude pet's poses in [`pet::PetPose::ALL`] order; [`NO_SLOT`] until
+    /// [`FestiveArt::register_pet`] has art
+    pub pet: [u16; 5],
+    /// Each pose's size (pt) and where its feet are (fraction from its bottom-left)
+    pub pet_size: [(f32, f32); 5],
+    pub pet_feet: [(f32, f32); 5],
+    /// Each pose's head top above its feet (pt), where the cap goes
+    pub pet_head: [f32; 5],
+    /// The Santa cap on the pet
+    pub cap: u16,
     /// Alert, done, error, busy
     pub bubbles: [u16; 4],
 }
@@ -221,14 +229,28 @@ impl FestiveArt {
             light_glow: reg(sink, "festive.lightglow", art::light_glow()),
             solid: reg(sink, "festive.solid", art::solid()),
             frost,
-            snowman: reg(sink, "festive.snowman", art::snowman()),
-            snowman_arm: reg(sink, "festive.snowman.arm", art::snowman_arm()),
+            pet: [NO_SLOT; 5],
+            pet_size: [(0.0, 0.0); 5],
+            pet_feet: [(0.5, 0.0); 5],
+            pet_head: [27.0; 5],
+            cap: reg(sink, "festive.santacap", art::santa_cap()),
             bubbles: [
                 reg(sink, "festive.bubble.alert", art::bubble(art::BubbleMark::Alert)),
                 reg(sink, "festive.bubble.done", art::bubble(art::BubbleMark::Done)),
                 reg(sink, "festive.bubble.error", art::bubble(art::BubbleMark::Error)),
                 reg(sink, "festive.bubble.busy", art::bubble(art::BubbleMark::Busy)),
             ],
+        }
+    }
+
+    /// Put the Claude pet's poses in the atlas (see [`pet::load`]). Without this the pet is not drawn.
+    pub fn register_pet(&mut self, sink: &mut dyn SpriteSink, art: &pet::PetArt) {
+        for (i, img) in art.poses.iter().take(5).enumerate() {
+            self.pet[i] = sink.atlas_slot(&format!("festive.pet.{i}"), img.w_px, img.h_px, &img.rgba);
+            let (w, h) = img.size_pt();
+            self.pet_size[i] = (w as f32, h as f32);
+            self.pet_feet[i] = (img.feet.0 as f32, img.feet.1 as f32);
+            self.pet_head[i] = img.head as f32;
         }
     }
 
@@ -243,7 +265,7 @@ impl FestiveArt {
     pub fn draw_scene(&self, sink: &mut dyn SpriteSink, festive: &Festive, v: &DisplayView<'_>) {
         self.draw_frost(sink, v);
         self.draw_penguin(sink, festive, v);
-        self.draw_snowman(sink, v);
+        self.draw_pet(sink, v);
         let s = v.settings;
         let alpha = festive.companion_alpha();
         if alpha > 0.01 {
@@ -457,18 +479,26 @@ impl FestiveArt {
         }
     }
 
-    // MARK: Claude snowman
+    // MARK: Claude pet
 
-    /// The snowman in the bottom-right corner of the main display (the one at the global origin),
-    /// standing on the snow there. It is drawn in front of windows so it can always be seen; it is
-    /// small and the overlay lets clicks through.
-    pub fn draw_snowman(&self, sink: &mut dyn SpriteSink, v: &DisplayView<'_>) {
-        let mood = match v.snowman {
-            SnowmanMood::Done { since } | SnowmanMood::Error { since } if v.time - since >= SNOWMAN_NEWS => SnowmanMood::Idle,
+    /// The Claude pet in the bottom-right corner of the main display (the one at the global origin),
+    /// standing on the snow there, with a Santa cap. It is drawn in front of windows so it can always
+    /// be seen; it is small and the overlay lets clicks through.
+    pub fn draw_pet(&self, sink: &mut dyn SpriteSink, v: &DisplayView<'_>) {
+        let mood = match v.pet {
+            PetMood::Done { since } | PetMood::Error { since } if v.time - since >= PET_NEWS => PetMood::Idle,
             m => m,
         };
-        if mood == SnowmanMood::Hidden {
-            return;
+        let (pose, bubble) = match mood {
+            PetMood::Hidden => return,
+            PetMood::Idle => (0, None),
+            PetMood::Working => (1, Some(3)),
+            PetMood::Waiting => (2, Some(0)),
+            PetMood::Done { .. } => (3, Some(1)),
+            PetMood::Error { .. } => (4, Some(2)),
+        };
+        if self.pet[pose] == NO_SLOT {
+            return; // no Clawd on Desk art
         }
         let d = v.display;
         if d.min_x != 0.0 || d.min_y != 0.0 {
@@ -476,7 +506,7 @@ impl FestiveArt {
         }
         let t = v.time;
         let a = v.settings.animation.max(0.2);
-        let x = d.max_x() - SNOWMAN_INSET;
+        let x = (d.max_x() - PET_INSET).round();
         let ground = v
             .surfaces
             .surface(SurfaceManager::ground_id(v.display_id))
@@ -484,42 +514,29 @@ impl FestiveArt {
             .unwrap_or(d.min_y);
         let ground = ground.clamp(d.min_y, d.min_y + 120.0);
 
-        // Calm motion, in whole points so the pixel art stays crisp: a small hop when done, arms
-        // otherwise
-        let mut y = (ground - 1.0).round();
-        let (arm_l, arm_r, bubble) = match mood {
-            SnowmanMood::Hidden | SnowmanMood::Idle => (-0.35, -0.35, None),
-            SnowmanMood::Working => {
-                let w = (t * 3.0).sin() * 0.25 * a;
-                (0.1 + w, 0.1 - w, Some(3))
-            }
-            SnowmanMood::Waiting => (-0.35, 0.8 + 0.3 * (t * 3.0).sin() * a, Some(0)),
-            SnowmanMood::Done { since } => {
-                let k = t - since;
-                // Two small hops
-                if k < 1.6 {
-                    y += ((k * std::f64::consts::PI * 1.25).sin().abs() * 4.0 * a).round();
-                }
-                (0.9, 0.9, Some(1))
-            }
-            SnowmanMood::Error { .. } => (-0.9, -0.9, Some(2)),
+        // Calm motion in whole points so the pixel art stays crisp
+        let lift = match mood {
+            PetMood::Done { since } if t - since < 1.6 => ((t - since) * std::f64::consts::PI * 1.25).sin().abs() * 4.0 * a,
+            PetMood::Working => ((t * 4.0).sin() * 0.5 + 0.5) * 1.0 * a,
+            PetMood::Idle => ((t * 1.5).sin() * 0.5 + 0.5) * 1.0 * a,
+            _ => 0.0,
         };
-        let x = x.round();
-        let s = SNOWMAN_SCALE;
-        let body = Affine::node(x, y, 0.0, s, s);
+        let y = (ground - 1.0 + lift).round();
         let white = [255u8; 4];
         let front = layer::FRONT;
-        // Arms behind the body, from the shoulders of the bottom block
-        let (aw, ah) = art::SNOWMAN_ARM;
-        let shoulder = 10.5 * art::PIX;
-        let side = 5.5 * art::PIX;
-        let right = body.then(&Affine::node(side, shoulder, arm_r, 1.0, 1.0));
-        put(sink, right.sprite(aw, ah, (0.0, 0.25)), self.snowman_arm, front, white);
-        let left = body.then(&Affine::node(-side, shoulder, -arm_l, -1.0, 1.0));
-        put(sink, left.sprite(aw, ah, (0.0, 0.25)), self.snowman_arm, front, white);
-        put(sink, body.sprite(art::SNOWMAN.0, art::SNOWMAN.1, (0.5, 0.0)), self.snowman, front, white);
+        let (w, h) = self.pet_size[pose];
+        let feet = self.pet_feet[pose];
+        let node = Affine::node(x, y, 0.0, 1.0, 1.0);
+        put(sink, node.sprite(w as f64, h as f64, (feet.0 as f64, feet.1 as f64)), self.pet[pose], front, white);
+
+        // The cap sits on the head: its brim's bottom a unit below the head's top edge
+        let u = pet::PT_PER_UNIT;
+        let head_top = y + (self.pet_head[pose] as f64).round();
+        let cap = Affine::node(x, head_top - u, 0.0, 1.0, 1.0);
+        put(sink, cap.sprite(art::SANTA_CAP.0, art::SANTA_CAP.1, (0.5, 0.0)), self.cap, front, white);
+
         if let Some(b) = bubble {
-            let tip = Affine::node(x + 8.0 * art::PIX * s, y + 22.5 * art::PIX * s, 0.0, s, s);
+            let tip = Affine::node(x + 9.0 * u, head_top + 4.0 * u, 0.0, 1.0, 1.0);
             put(sink, tip.sprite(art::BUBBLE, art::BUBBLE, (0.5, 0.5)), self.bubbles[b], front, white);
         }
     }

@@ -115,7 +115,8 @@ pub struct AppSettings {
     pub claude_sounds: bool,
     /// Control-Shift-Y / Control-Shift-N answer the newest permission card
     pub claude_hotkeys: bool,
-    /// A snowman in the bottom-right corner that shows what Claude is doing
+    /// The Claude pet in the bottom-right corner that shows what Claude is doing (the name is kept
+    /// from the snowman it replaced, so saved settings still load)
     pub claude_snowman: bool,
 }
 
