@@ -1,6 +1,7 @@
 //! One entry per Claude Code session, moved along by hook events.
 
 use crate::hooks::{truncate, HookInput, Host};
+use crate::summary::one_line;
 
 /// Sessions with no event for this long are dropped (seconds)
 pub const STALE_AFTER: f64 = 2.0 * 3600.0;
@@ -35,8 +36,10 @@ pub struct Session {
     pub host: Host,
     /// What the last event said; see [`Session::state`] for what to show
     pub activity: SessionState,
-    /// First line of Claude's last message (from `Stop`) or of a notification
+    /// Claude's last message in one line (from `Stop`), the question it asks, or a notification
     pub last_message: String,
+    /// The chat's name, when its transcript has one
+    pub title: String,
     /// Time of the last event, seconds
     pub updated: f64,
     /// Open permission requests, by server request id
@@ -49,9 +52,14 @@ impl Session {
         if self.pending.is_empty() { self.activity } else { SessionState::NeedsPermission }
     }
 
-    /// The last part of the session's folder, for cards and the menu
+    /// The last part of the session's folder
     pub fn folder_name(&self) -> &str {
         folder_name(&self.cwd)
+    }
+
+    /// What cards and the menu call the session: the chat's name, else its folder
+    pub fn name(&self) -> &str {
+        if self.title.is_empty() { self.folder_name() } else { &self.title }
     }
 }
 
@@ -94,6 +102,12 @@ pub struct Sessions {
     last_done: Option<f64>,
 }
 
+/// The first question of an `AskUserQuestion` call
+fn question(input: &serde_json::Value) -> Option<String> {
+    let q = input.get("questions")?.get(0)?.get("question")?.as_str()?.trim();
+    (!q.is_empty()).then(|| truncate(q, 160))
+}
+
 fn first_line(s: &str) -> String {
     truncate(s.trim().lines().next().unwrap_or(""), 160)
 }
@@ -121,6 +135,7 @@ impl Sessions {
             host: Host::Unknown,
             activity: SessionState::Working,
             last_message: String::new(),
+            title: String::new(),
             updated: now,
             pending: Vec::new(),
         });
@@ -143,11 +158,24 @@ impl Sessions {
             s.host = host;
         }
         match ev.hook_event_name.as_str() {
+            // A question for the user goes back to Claude Code to ask; the card shows the question
+            "PermissionRequest" if ev.tool_name == "AskUserQuestion" => {
+                s.activity = SessionState::WaitingInput;
+                s.last_message = question(&ev.tool_input).unwrap_or_else(|| "Claude has a question for you.".into());
+                Some(Change::Waiting(id))
+            }
+            "PermissionRequest" if ev.tool_name == "ExitPlanMode" => {
+                s.activity = SessionState::WaitingInput;
+                s.last_message = "A plan is ready for you to review.".into();
+                Some(Change::Waiting(id))
+            }
             "SessionStart" | "UserPromptSubmit" | "PostToolUse" | "PermissionRequest" => {
                 s.activity = SessionState::Working;
                 None
             }
             "Notification" => match ev.notification_type.as_str() {
+                // Claude Code says it is idle a minute after it finished: the done card already shows that
+                "idle_prompt" if matches!(s.activity, SessionState::Done | SessionState::WaitingInput | SessionState::Error) => None,
                 "idle_prompt" | "elicitation_dialog" | "elicitation_url_dialog" => {
                     s.activity = SessionState::WaitingInput;
                     if !ev.message.is_empty() {
@@ -160,7 +188,7 @@ impl Sessions {
             "Stop" => {
                 s.activity = SessionState::Done;
                 s.pending.clear();
-                s.last_message = first_line(&ev.last_assistant_message);
+                s.last_message = one_line(&ev.last_assistant_message);
                 self.last_done = Some(now);
                 Some(Change::Done(id))
             }
@@ -174,6 +202,13 @@ impl Sessions {
                 Some(Change::Error(id))
             }
             _ => None,
+        }
+    }
+
+    /// Name the chat `id` (from its transcript)
+    pub fn set_title(&mut self, id: &str, title: String) {
+        if let Some(s) = self.list.iter_mut().find(|s| s.id == id) {
+            s.title = title;
         }
     }
 

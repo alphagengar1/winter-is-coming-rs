@@ -10,6 +10,7 @@ pub mod present;
 pub mod server;
 pub mod sessions;
 pub mod settings_file;
+pub mod summary;
 
 pub use hooks::{tool_summary, Host, HookInput};
 pub use permission::{permission_body, Decision, PendingRequest};

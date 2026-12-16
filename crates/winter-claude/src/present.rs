@@ -1,9 +1,11 @@
 //! The words on cards and menu items, and the script that focuses a Ghostty terminal. Kept here so
 //! they are tested without AppKit.
 
-use crate::hooks::{tool_verb, Host};
+use crate::hooks::tool_verb;
+#[cfg(test)]
+use crate::hooks::Host;
 use crate::permission::PendingRequest;
-use crate::sessions::{folder_name, Session, SessionState};
+use crate::sessions::{Session, SessionState};
 
 pub const GHOSTTY_BUNDLE: &str = "com.mitchellh.ghostty";
 pub const CLAUDE_APP_BUNDLE: &str = "com.anthropic.claudefordesktop";
@@ -15,37 +17,33 @@ pub struct CardText {
     pub body: String,
 }
 
-fn title(cwd: &str, host: &Host) -> String {
-    format!("{} · {}", folder_name(cwd), host.display_name())
-}
-
-pub fn permission_card(p: &PendingRequest) -> CardText {
+/// The card for a permission request. `name` is the session's name ([`Session::name`]).
+pub fn permission_card(p: &PendingRequest, name: &str) -> CardText {
     let verb = tool_verb(&p.tool);
     let body = if p.summary == p.tool {
         format!("Claude wants to {verb} {}", p.tool)
     } else {
         format!("Claude wants to {verb}:\n{}", p.summary)
     };
-    CardText { title: title(&p.cwd, &p.host), body }
+    CardText { title: name.to_string(), body }
 }
 
 /// The card for a finished, failed or waiting session. `None` for states that get no card.
 pub fn session_card(s: &Session) -> Option<CardText> {
-    let msg = |lead: &str, fallback: &str| {
-        if s.last_message.is_empty() { fallback.to_string() } else { format!("{lead}: “{}”", s.last_message) }
-    };
+    // The card's label already says done, error or question: the body is only what Claude said
+    let msg = |fallback: &str| if s.last_message.is_empty() { fallback.to_string() } else { s.last_message.clone() };
     let body = match s.state() {
-        SessionState::Done => msg("Done", "Claude finished."),
-        SessionState::Error => msg("Stopped with an error", "Claude stopped with an error."),
-        SessionState::WaitingInput => msg("Waiting for you", "Claude is waiting for your input."),
+        SessionState::Done => msg("Claude finished."),
+        SessionState::Error => msg("Claude stopped with an error."),
+        SessionState::WaitingInput => msg("Claude is waiting for you."),
         _ => return None,
     };
-    Some(CardText { title: title(&s.cwd, &s.host), body })
+    Some(CardText { title: s.name().to_string(), body })
 }
 
 /// One line in the menu's Claude Sessions section
 pub fn menu_line(s: &Session) -> String {
-    format!("{} — {}", s.folder_name(), s.state().display_name())
+    format!("{} — {}", s.name(), s.state().display_name())
 }
 
 /// AppleScript text for a string literal
@@ -90,6 +88,7 @@ mod tests {
             host: Host::ClaudeApp,
             activity: state,
             last_message: msg.into(),
+            title: String::new(),
             updated: 0.0,
             pending: vec![],
         }
@@ -106,18 +105,21 @@ mod tests {
             summary: "cargo test".into(),
             suggestion: None,
         };
-        let c = permission_card(&p);
-        assert_eq!(c.title, "winter · Ghostty");
+        let c = permission_card(&p, "winter");
+        assert_eq!(c.title, "winter");
         assert_eq!(c.body, "Claude wants to run:\ncargo test");
         let p2 = PendingRequest { tool: "mcp__x__y".into(), summary: "mcp__x__y".into(), ..p };
-        assert_eq!(permission_card(&p2).body, "Claude wants to use mcp__x__y");
+        assert_eq!(permission_card(&p2, "winter").body, "Claude wants to use mcp__x__y");
     }
 
     #[test]
     fn session_card_text() {
-        assert_eq!(session_card(&session(SessionState::Done, "All good.")).unwrap().body, "Done: “All good.”");
+        assert_eq!(session_card(&session(SessionState::Done, "All good.")).unwrap().body, "All good.");
         assert_eq!(session_card(&session(SessionState::Done, "")).unwrap().body, "Claude finished.");
-        assert_eq!(session_card(&session(SessionState::Done, "")).unwrap().title, "winter · Claude app");
+        assert_eq!(session_card(&session(SessionState::Done, "")).unwrap().title, "winter");
+        let mut named = session(SessionState::Done, "");
+        named.title = "Fix Safari export".into();
+        assert_eq!(session_card(&named).unwrap().title, "Fix Safari export");
         assert!(session_card(&session(SessionState::Working, "")).is_none());
         assert_eq!(menu_line(&session(SessionState::WaitingInput, "")), "winter — waiting for you");
     }

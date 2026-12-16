@@ -298,9 +298,16 @@ impl Claude {
         let now = self.now();
         match m {
             ServerMsg::Event(ev, host) => {
-                let back_at_work = matches!(ev.hook_event_name.as_str(), "UserPromptSubmit" | "SessionStart");
+                let back_at_work = matches!(ev.hook_event_name.as_str(), "UserPromptSubmit" | "SessionStart" | "PostToolUse");
                 let id = ev.session_id.clone();
-                match self.sessions.apply(&ev, host, now) {
+                let change = self.sessions.apply(&ev, host, now);
+                // The chat's name, read when a card may show it (not on every tool call)
+                if ev.hook_event_name != "PostToolUse" {
+                    if let Some(t) = winter_claude::summary::chat_title(&ev.transcript_path) {
+                        self.sessions.set_title(&id, t);
+                    }
+                }
+                match change {
                     Some(Change::Done(id)) | Some(Change::Error(id)) => {
                         let failed = self.sessions.get(&id).is_some_and(|s| s.state() == winter_claude::SessionState::Error);
                         if failed {
@@ -483,7 +490,8 @@ impl Claude {
     }
 
     fn show_permission_card(&mut self, p: &PendingRequest) {
-        let text = present::permission_card(p);
+        let name = self.sessions.get(&p.session_id).map(|s| s.name().to_string());
+        let text = present::permission_card(p, name.as_deref().unwrap_or_else(|| winter_claude::sessions::folder_name(&p.cwd)));
         let mut buttons = vec![("Allow", CardAction::Allow)];
         if p.suggestion.is_some() {
             buttons.push(("Always Allow", CardAction::AlwaysAllow));

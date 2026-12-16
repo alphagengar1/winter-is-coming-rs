@@ -54,6 +54,7 @@ pub struct HookInput {
     pub message: String,
     pub last_assistant_message: String,
     pub source: String,
+    pub transcript_path: String,
 }
 
 impl HookInput {
