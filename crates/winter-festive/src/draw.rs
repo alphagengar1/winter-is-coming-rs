@@ -176,6 +176,8 @@ pub struct FestiveArt {
     pub pet_head: [f32; 5],
     /// The Santa cap on the pet
     pub cap: u16,
+    /// A rosy cheek, drawn twice on the pet
+    pub blush: u16,
     /// Alert, done, error, busy
     pub bubbles: [u16; 4],
 }
@@ -234,6 +236,7 @@ impl FestiveArt {
             pet_feet: [(0.5, 0.0); 5],
             pet_head: [27.0; 5],
             cap: reg(sink, "festive.santacap", art::santa_cap()),
+            blush: reg(sink, "festive.blush", art::blush()),
             bubbles: [
                 reg(sink, "festive.bubble.alert", art::bubble(art::BubbleMark::Alert)),
                 reg(sink, "festive.bubble.done", art::bubble(art::BubbleMark::Done)),
@@ -535,9 +538,17 @@ impl FestiveArt {
         let cap = Affine::node(x, head_top - u, 0.0, 1.0, 1.0);
         put(sink, cap.sprite(art::SANTA_CAP.0, art::SANTA_CAP.1, (0.5, 0.0)), self.cap, front, white);
 
+        // Rosy cheeks just under and outside the eyes (eyes at 3 units either side, 2 to 4 below the
+        // head top)
+        for side in [-1.0, 1.0] {
+            let cheek = Affine::node(x + side * 4.0 * u, head_top - 4.5 * u, 0.0, 1.0, 1.0);
+            put(sink, cheek.sprite(art::BLUSH.0, art::BLUSH.1, (0.5, 0.5)), self.blush, front, white);
+        }
+
+        // The bubble floats just right of the cap's pompom, its tail pointing at the head
         if let Some(b) = bubble {
-            let tip = Affine::node(x + 9.0 * u, head_top + 4.0 * u, 0.0, 1.0, 1.0);
-            put(sink, tip.sprite(art::BUBBLE, art::BUBBLE, (0.5, 0.5)), self.bubbles[b], front, white);
+            let tail = Affine::node(x + 6.0 * u, head_top + 1.0 * u, 0.0, 1.0, 1.0);
+            put(sink, tail.sprite(art::BUBBLE.0, art::BUBBLE.1, (0.0, 0.0)), self.bubbles[b], front, white);
         }
     }
 

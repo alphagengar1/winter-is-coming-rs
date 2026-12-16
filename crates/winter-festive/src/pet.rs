@@ -38,11 +38,12 @@ impl PetPose {
     /// Clawd on Desk files for this pose, best first
     pub fn files(self) -> &'static [&'static str] {
         match self {
-            PetPose::Idle => &["clawd-idle-living.svg", "clawd-static-base.svg"],
-            PetPose::Working => &["clawd-working-typing.svg", "clawd-working-thinking.svg"],
-            PetPose::Waiting => &["clawd-notification.svg", "clawd-mini-alert.svg"],
-            PetPose::Done => &["clawd-happy.svg", "clawd-mini-happy.svg"],
-            PetPose::Error => &["clawd-error.svg", "clawd-dizzy.svg"],
+            // Still frames of the calm, round-eyed poses read cutest at this size
+            PetPose::Idle => &["clawd-static-base.svg", "clawd-idle-living.svg"],
+            PetPose::Working => &["clawd-idle-reading.svg", "clawd-working-thinking.svg"],
+            PetPose::Waiting => &["clawd-react-drag.svg", "clawd-notification.svg"],
+            PetPose::Done => &["clawd-heart-eyes.svg", "clawd-happy.svg"],
+            PetPose::Error => &["clawd-dizzy.svg", "clawd-error.svg"],
         }
     }
 }
