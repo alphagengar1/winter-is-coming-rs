@@ -467,8 +467,15 @@ impl App {
         let mut f = o.renderer.begin(&mut self.gpu);
         let festive_art = *self.festive_art.get_or_insert_with(|| {
             let mut art = FestiveArt::register(&mut f);
-            // The Claude pet comes from the user's own Clawd on Desk app, when it is installed
-            if let Some(pet) = winter_festive::pet::load(std::path::Path::new(winter_festive::pet::CLAWD_SVG_DIR)) {
+            // The Claude pet: the Clawd art built into this app (Contents/Resources/clawd), else an
+            // installed Clawd on Desk
+            let bundled = std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent()?.parent().map(|c| c.join("Resources/clawd")));
+            let pet = bundled
+                .and_then(|dir| winter_festive::pet::load(&dir))
+                .or_else(|| winter_festive::pet::load(std::path::Path::new(winter_festive::pet::CLAWD_SVG_DIR)));
+            if let Some(pet) = pet {
                 art.register_pet(&mut f, &pet);
             }
             art

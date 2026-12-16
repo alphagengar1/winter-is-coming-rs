@@ -288,7 +288,7 @@ impl Preferences {
             b.toggle("Show cards for permission requests and finished sessions", flag!(claude_cards)),
             b.toggle("Play a sound when Claude needs you or is done", flag!(claude_sounds)),
             b.toggle("Control-Shift-Y allows and Control-Shift-N denies the newest request", flag!(claude_hotkeys)),
-            b.toggle("Show the Claude pet in a Santa cap (needs Clawd on Desk installed)", flag!(claude_snowman)),
+            b.toggle("Show the Claude pet (Clawd) in a Santa cap", flag!(claude_snowman)),
             b.note("The lights under the menu bar glow amber while a session waits for you and blink when one is done, also when Christmas lights are off. Open brings forward the Ghostty terminal or the Claude app."),
         ];
         tabs.addTabViewItem(&b.tab("Claude", claude));

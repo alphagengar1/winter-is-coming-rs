@@ -1,7 +1,8 @@
-//! The Claude pet: Clawd, drawn from the art of the Clawd on Desk app that the user installed on
-//! their own Mac. WinterIsComing ships none of that art (it is "All Rights Reserved"); it reads the
-//! SVG files from the installed app at start, renders one still frame of each pose, and puts its own
-//! Santa cap on top. Without Clawd on Desk there is no pet.
+//! The Claude pet: Clawd, Anthropic's character, drawn from Clawd on Desk's SVG art. The art is
+//! not in this repo (it is "All Rights Reserved"): `Scripts/bundle.sh` fetches it into the
+//! git-ignored `assets/clawd` and copies it into the app, and the app also looks in an installed
+//! Clawd on Desk. The app renders one still frame of each pose and puts its own Santa cap on top.
+//! Without the art there is no pet.
 //!
 //! Every Clawd SVG draws the character on the same 15 x 16 unit grid: the head's top edge at y = 6,
 //! the feet at y = 15, the middle at x = 7.5. That is how the cap and the feet line up in every pose.
