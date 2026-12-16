@@ -249,6 +249,29 @@ fn slow_drag_keeps_snow_and_shake_sheds_it() {
     assert!(v.powder.count() > 50);
 }
 
+#[test]
+fn desktop_slide_carries_snow_without_shedding() {
+    // A fast swipe to the next desktop: both windows move sideways together, like the recorded slide
+    let mut w = World::new(W, H, SnowPreset::Storm);
+    w.run_windows(90.0, &[win(1, 300.0, 300.0, 400.0, 300.0), win(2, 900.0, 200.0, 300.0, 300.0)]);
+    let a0 = w.surfaces.surface(1).unwrap().field.area();
+    let b0 = w.surfaces.surface(2).unwrap().field.area();
+    let dt = 1.0 / 60.0;
+    let mut shift = 0.0;
+    for step in 0..24 {
+        // Fast start, eased stop: large accelerations a single dragged window would shed snow at
+        let v = 3000.0 * (1.0 - step as f64 / 24.0);
+        shift -= v * dt;
+        let t = w.time;
+        w.surfaces.update(&[win(1, 300.0 + shift, 300.0, 400.0, 300.0), win(2, 900.0 + shift, 200.0, 300.0, 300.0)],
+                          dt, t, &mut w.powder, keep);
+    }
+    let a = w.surfaces.surface(1).unwrap();
+    close(a.field.min_x(), 300.0 + shift, 1e-9);
+    assert!(a.field.area() >= a0 * 0.99, "window 1 kept its snow: {a0} -> {}", a.field.area());
+    assert!(w.surfaces.surface(2).unwrap().field.area() >= b0 * 0.99);
+}
+
 // Powder
 
 #[test]
