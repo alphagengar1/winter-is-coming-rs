@@ -241,3 +241,4 @@ Run these first: they check what the Linux tests cannot.
 - [ ] Pause Snow, then trigger a request: the card still appears.
 - [ ] Quit WinterIsComing while Claude Code runs: Claude Code shows its normal prompts and no errors block it.
 - [ ] Disconnect Claude Code: the app's hook entries are gone from `settings.json`, other entries unchanged.
+- [ ] With Claude Code connected, a small snowman stands on the snow in the bottom-right corner of the main display. It breathes while idle, moves its arms with a "…" bubble while Claude works, waves with an amber "!" while a request or question waits, hops with a green tick when a session is done, and droops with a red "!" after an error. Preferences → Claude → the snowman toggle hides it.

@@ -22,7 +22,7 @@ use objc2_foundation::{NSPoint, NSRect, NSSize, NSString, NSTimer};
 use winter_claude::present::{self, CardText, CLAUDE_APP_BUNDLE, GHOSTTY_BUNDLE};
 use winter_claude::{settings_file, Change, Decision, Host, PendingRequest, Server, ServerMsg, Sessions};
 use winter_core::AppSettings;
-use winter_festive::{StatusGlow, DONE_BLINK};
+use winter_festive::{SnowmanMood, StatusGlow, DONE_BLINK, SNOWMAN_NEWS};
 
 use super::delegate::Delegate;
 use super::hotkeys::{self, HotKeys};
@@ -101,6 +101,7 @@ pub struct Claude {
     next_card: u64,
     clock: Instant,
     done_at: Option<Instant>,
+    error_at: Option<Instant>,
     hot_keys: HotKeys,
     cards_on: bool,
     hot_keys_on: bool,
@@ -154,6 +155,7 @@ impl Claude {
             next_card: SESSION_CARD_BASE,
             clock: Instant::now(),
             done_at: None,
+            error_at: None,
             hot_keys: HotKeys::default(),
             cards_on: true,
             hot_keys_on: true,
@@ -310,7 +312,12 @@ impl Claude {
                 let id = ev.session_id.clone();
                 match self.sessions.apply(&ev, host, now) {
                     Some(Change::Done(id)) | Some(Change::Error(id)) => {
-                        self.done_at = Some(Instant::now());
+                        let failed = self.sessions.get(&id).is_some_and(|s| s.state() == winter_claude::SessionState::Error);
+                        if failed {
+                            self.error_at = Some(Instant::now());
+                        } else {
+                            self.done_at = Some(Instant::now());
+                        }
                         self.close_session_cards(&id, true);
                         self.sound(st, "Tink");
                         self.show_session_card(&id);
@@ -376,6 +383,29 @@ impl Claude {
         match self.done_at {
             Some(t) if t.elapsed().as_secs_f64() < DONE_BLINK => StatusGlow::Done { since: model_time - t.elapsed().as_secs_f64() },
             _ => StatusGlow::None,
+        }
+    }
+
+    /// What the snowman shows at model time `model_time`
+    pub fn snowman(&self, model_time: f64, enabled: bool) -> SnowmanMood {
+        if !enabled || !self.listening() {
+            return SnowmanMood::Hidden;
+        }
+        if self.attention() > 0 {
+            return SnowmanMood::Waiting;
+        }
+        let recent = |t: Option<Instant>| t.map(|t| t.elapsed().as_secs_f64()).filter(|e| *e < SNOWMAN_NEWS);
+        // The most recent news wins
+        match (recent(self.done_at), recent(self.error_at)) {
+            (Some(d), Some(e)) if e < d => return SnowmanMood::Error { since: model_time - e },
+            (Some(d), _) => return SnowmanMood::Done { since: model_time - d },
+            (None, Some(e)) => return SnowmanMood::Error { since: model_time - e },
+            _ => {}
+        }
+        if self.sessions.summary().working > 0 {
+            SnowmanMood::Working
+        } else {
+            SnowmanMood::Idle
         }
     }
 

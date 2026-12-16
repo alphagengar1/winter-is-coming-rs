@@ -457,6 +457,7 @@ impl App {
         }
 
         let status = self.claude.glow(self.model.time());
+        let snowman = self.claude.snowman(self.model.time(), self.settings.claude_snowman);
         let Some(o) = self.overlays.iter_mut().find(|o| o.id == id) else { return };
         let model = &mut self.model;
         let light = model.light_background();
@@ -479,6 +480,7 @@ impl App {
             surfaces: &model.surfaces,
             wind: &model.wind,
             status,
+            snowman,
         };
         festive_art.draw(&mut f, &model.festive, &view);
         let cursor = (model.cursor.x, model.cursor.y);

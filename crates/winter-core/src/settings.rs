@@ -115,6 +115,8 @@ pub struct AppSettings {
     pub claude_sounds: bool,
     /// Control-Shift-Y / Control-Shift-N answer the newest permission card
     pub claude_hotkeys: bool,
+    /// A snowman in the bottom-right corner that shows what Claude is doing
+    pub claude_snowman: bool,
 }
 
 impl Default for AppSettings {
@@ -157,6 +159,7 @@ impl Default for AppSettings {
             claude_cards: true,
             claude_sounds: true,
             claude_hotkeys: true,
+            claude_snowman: true,
         }
     }
 }

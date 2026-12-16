@@ -28,7 +28,34 @@ pub struct DisplayView<'a> {
     pub wind: &'a WindField,
     /// Claude Code session status shown on the light strand
     pub status: StatusGlow,
+    /// Claude Code session status shown by the snowman
+    pub snowman: SnowmanMood,
 }
+
+/// What the Claude snowman in the bottom-right corner of the main display shows
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum SnowmanMood {
+    /// Not connected to Claude Code, or switched off
+    #[default]
+    Hidden,
+    /// Connected, nothing going on: stands still and breathes
+    Idle,
+    /// A session is working: arms busy, a "…" bubble
+    Working,
+    /// A permission request or a question waits: waves, an amber "!" bubble
+    Waiting,
+    /// A session finished at `since` (same clock as [`DisplayView::time`]): hops, a green tick
+    Done { since: f64 },
+    /// A session stopped with an error at `since`: droops, a red "!" bubble
+    Error { since: f64 },
+}
+
+/// Seconds the snowman celebrates or droops after a session ends
+pub const SNOWMAN_NEWS: f64 = 8.0;
+/// Drawn size of the snowman against its texture
+pub const SNOWMAN_SCALE: f64 = 1.35;
+/// Distance of the snowman's centre from the right edge of the display (pt)
+pub const SNOWMAN_INSET: f64 = 56.0;
 
 /// Claude Code session status on the light strand under the menu bar. It shows even when the
 /// Christmas lights are off: a short strand appears in the middle while there is something to show.
@@ -81,6 +108,10 @@ pub struct FestiveArt {
     pub light_glow: u16,
     pub solid: u16,
     pub frost: [u16; 3],
+    pub snowman: u16,
+    pub snowman_arm: u16,
+    /// Alert, done, error, busy
+    pub bubbles: [u16; 4],
 }
 
 const MULTI: [[f64; 3]; 5] = [[1.0, 0.25, 0.22], [0.25, 0.85, 0.35], [1.0, 0.78, 0.25], [0.3, 0.55, 1.0], [1.0, 0.45, 0.75]];
@@ -132,6 +163,14 @@ impl FestiveArt {
             light_glow: reg(sink, "festive.lightglow", art::light_glow()),
             solid: reg(sink, "festive.solid", art::solid()),
             frost,
+            snowman: reg(sink, "festive.snowman", art::snowman()),
+            snowman_arm: reg(sink, "festive.snowman.arm", art::snowman_arm()),
+            bubbles: [
+                reg(sink, "festive.bubble.alert", art::bubble(art::BubbleMark::Alert)),
+                reg(sink, "festive.bubble.done", art::bubble(art::BubbleMark::Done)),
+                reg(sink, "festive.bubble.error", art::bubble(art::BubbleMark::Error)),
+                reg(sink, "festive.bubble.busy", art::bubble(art::BubbleMark::Busy)),
+            ],
         }
     }
 
@@ -140,6 +179,7 @@ impl FestiveArt {
         self.draw_frost(sink, v);
         self.draw_penguin(sink, festive, v);
         self.draw_lights(sink, v);
+        self.draw_snowman(sink, v);
         let s = v.settings;
         let alpha = festive.companion_alpha();
         if alpha > 0.01 {
@@ -346,6 +386,76 @@ impl FestiveArt {
                 let spr = Affine::node(x, y, 0.0, flip, 1.0).sprite(side, side, (0.0, 0.0));
                 put(sink, spr, tex[k], layer::FESTIVE_BEHIND, rgba(1.0, 1.0, 1.0, alpha));
             }
+        }
+    }
+
+    // MARK: Claude snowman
+
+    /// The snowman in the bottom-right corner of the main display (the one at the global origin),
+    /// standing on the snow there. It is drawn in front of windows so it can always be seen; it is
+    /// small and the overlay lets clicks through.
+    pub fn draw_snowman(&self, sink: &mut dyn SpriteSink, v: &DisplayView<'_>) {
+        let mood = match v.snowman {
+            SnowmanMood::Done { since } | SnowmanMood::Error { since } if v.time - since >= SNOWMAN_NEWS => SnowmanMood::Idle,
+            m => m,
+        };
+        if mood == SnowmanMood::Hidden {
+            return;
+        }
+        let d = v.display;
+        if d.min_x != 0.0 || d.min_y != 0.0 {
+            return; // only on the main display
+        }
+        let t = v.time;
+        let a = v.settings.animation.max(0.2);
+        let x = d.max_x() - SNOWMAN_INSET;
+        let ground = v
+            .surfaces
+            .surface(SurfaceManager::ground_id(v.display_id))
+            .and_then(|g| g.field.col(x).map(|c| g.field.surface(c)))
+            .unwrap_or(d.min_y);
+        let ground = ground.clamp(d.min_y, d.min_y + 120.0);
+
+        // Body motion: a hop when done, a lean when something went wrong, breathing otherwise
+        let (mut y, mut rot, mut sy) = (ground - 1.0, 0.0, 1.0 + 0.012 * (t * 1.6).sin() * a);
+        let (arm_l, arm_r, bubble) = match mood {
+            SnowmanMood::Hidden | SnowmanMood::Idle => (-0.45, -0.45, None),
+            SnowmanMood::Working => {
+                let w = (t * 9.0).sin() * 0.35 * a;
+                (0.2 + w, 0.2 - w, Some(3))
+            }
+            SnowmanMood::Waiting => {
+                rot = 0.04 * (t * 3.0).sin() * a;
+                (-0.4, 1.1 + 0.45 * (t * 8.0).sin() * a, Some(0))
+            }
+            SnowmanMood::Done { since } => {
+                let k = t - since;
+                let hop = if k < 2.4 { (k * std::f64::consts::PI * 2.5).sin().abs() * 9.0 * a } else { 0.0 };
+                y += hop;
+                sy = if hop < 0.5 && k < 2.4 { 0.94 } else { 1.0 };
+                (1.15, 1.15, Some(1))
+            }
+            SnowmanMood::Error { .. } => {
+                rot = -0.08;
+                sy = 0.97;
+                (-0.95, -0.95, Some(2))
+            }
+        };
+        let s = SNOWMAN_SCALE;
+        let body = Affine::node(x, y, rot, s, s * sy);
+        let white = [255u8; 4];
+        let front = layer::FRONT;
+        // Arms behind the body, from the shoulders of the middle ball
+        let (aw, ah) = art::SNOWMAN_ARM;
+        let right = body.then(&Affine::node(6.5, 23.0, arm_r, 1.0, 1.0));
+        put(sink, right.sprite(aw, ah, (0.0, 0.4)), self.snowman_arm, front, white);
+        let left = body.then(&Affine::node(-6.5, 23.0, -arm_l, -1.0, 1.0));
+        put(sink, left.sprite(aw, ah, (0.0, 0.4)), self.snowman_arm, front, white);
+        put(sink, body.sprite(art::SNOWMAN.0, art::SNOWMAN.1, (0.5, 0.0)), self.snowman, front, white);
+        if let Some(b) = bubble {
+            let pulse = if b == 0 { 1.0 + 0.08 * (t * 5.0).sin() } else { 1.0 };
+            let tip = Affine::node(x + 17.0 * s, y + 52.0 * s, 0.0, s * pulse, s * pulse);
+            put(sink, tip.sprite(art::BUBBLE, art::BUBBLE, (0.5, 0.5)), self.bubbles[b], front, white);
         }
     }
 

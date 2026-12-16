@@ -16,6 +16,7 @@ struct Sim {
     settings: AppSettings,
     time: f64,
     status: StatusGlow,
+    snowman: SnowmanMood,
 }
 
 impl Sim {
@@ -36,6 +37,7 @@ impl Sim {
             settings,
             time: 0.0,
             status: StatusGlow::None,
+            snowman: SnowmanMood::Hidden,
         }
     }
 
@@ -63,6 +65,7 @@ impl Sim {
             surfaces: &self.surfaces,
             wind: &self.wind,
             status: self.status,
+            snowman: self.snowman,
         }
     }
 
@@ -201,9 +204,9 @@ fn drawing_registers_art_once_and_pushes_expected_sprites() {
     let mut s = Sim::new();
     let mut sink = RecordingSink::default();
     let art = FestiveArt::register(&mut sink);
-    assert_eq!(sink.slots.len(), 12);
+    assert_eq!(sink.slots.len(), 18); // 12 festive textures + the Claude snowman, its arm and 4 bubbles
     let atlas_bytes: u32 = sink.slots.iter().map(|(_, w, h)| w * h * 4).sum();
-    assert!(atlas_bytes < 300_000, "festive art uses {atlas_bytes} bytes");
+    assert!(atlas_bytes < 320_000, "festive art uses {atlas_bytes} bytes");
 
     // Nothing on: nothing drawn
     art.draw(&mut sink, &s.festive, &s.view());
@@ -302,4 +305,52 @@ fn status_glow_draws_when_lights_off() {
     let colours: std::collections::HashSet<[u8; 4]> =
         sink.sprites.iter().filter(|p| p.tex == art.bulb).map(|p| p.rgba).collect();
     assert_eq!(colours.len(), 1, "every bulb shows the status colour");
+}
+
+#[test]
+fn snowman_shows_claude_status_on_the_main_display() {
+    let mut s = Sim::new();
+    let mut sink = RecordingSink::default();
+    let art = FestiveArt::register(&mut sink);
+    s.step(&CursorState::default());
+    let count = |sink: &RecordingSink, tex: u16| sink.sprites.iter().filter(|p| p.tex == tex).count();
+
+    sink.sprites.clear();
+    art.draw(&mut sink, &s.festive, &s.view());
+    assert_eq!(count(&sink, art.snowman), 0, "hidden until Claude Code is connected");
+
+    s.snowman = SnowmanMood::Idle;
+    sink.sprites.clear();
+    art.draw(&mut sink, &s.festive, &s.view());
+    assert_eq!(count(&sink, art.snowman), 1);
+    assert_eq!(count(&sink, art.snowman_arm), 2);
+    assert!(art.bubbles.iter().all(|b| count(&sink, *b) == 0), "no bubble while idle");
+    let body = sink.sprites.iter().find(|p| p.tex == art.snowman).unwrap();
+    assert!(body.layer == layer::FRONT && body.x > 1300.0 && body.y < 120.0, "bottom right: {} {}", body.x, body.y);
+
+    for (mood, bubble) in [
+        (SnowmanMood::Waiting, art.bubbles[0]),
+        (SnowmanMood::Done { since: s.time }, art.bubbles[1]),
+        (SnowmanMood::Error { since: s.time }, art.bubbles[2]),
+        (SnowmanMood::Working, art.bubbles[3]),
+    ] {
+        s.snowman = mood;
+        sink.sprites.clear();
+        art.draw(&mut sink, &s.festive, &s.view());
+        assert_eq!(count(&sink, bubble), 1, "{mood:?}");
+    }
+
+    // Old news: back to idle
+    s.snowman = SnowmanMood::Done { since: s.time - SNOWMAN_NEWS - 1.0 };
+    sink.sprites.clear();
+    art.draw(&mut sink, &s.festive, &s.view());
+    assert!(art.bubbles.iter().all(|b| count(&sink, *b) == 0));
+
+    // Not on a second display
+    let mut v = s.view();
+    v.display = Rect::new(1440.0, 0.0, 1280.0, 800.0);
+    v.snowman = SnowmanMood::Waiting;
+    sink.sprites.clear();
+    art.draw(&mut sink, &s.festive, &v);
+    assert_eq!(count(&sink, art.snowman), 0);
 }
