@@ -83,17 +83,11 @@ pub enum StatusGlow {
     Error { since: f64 },
 }
 
-/// How bright bulb `index` is at `time`: each bulb drifts on its own between dim and full, a few
-/// times faster than the Swift app's barely visible shimmer, so the string clearly twinkles.
-/// Smooth noise, so nothing flashes or blinks in unison.
+/// How bright bulb `index` is at `time`
 fn twinkle(index: usize, time: f64) -> f64 {
-    // `lights::brightness` is 0.775...1.0; stretch it to 0...1
-    let norm = |b: f64| ((b - 0.775) / 0.225).clamp(0.0, 1.0);
-    let drift = 0.35 + 0.65 * norm(lights::brightness(index, time * 2.6));
-    // A fast, uneven flicker on top, like a filament: mostly steady with quick dips
-    let fast = norm(lights::brightness(index * 7 + 3, time * 22.0));
-    let flicker = if fast < 0.2 { 0.55 + fast * 2.0 } else { 0.9 + 0.1 * fast };
-    drift * flicker
+    // Steady: only a slow, gentle drift. The lights flicker only when a Claude card needs you.
+    let n = ((lights::brightness(index, time) - 0.775) / 0.225).clamp(0.0, 1.0);
+    0.85 + 0.15 * n
 }
 
 /// Seconds the strand flickers when a Claude card pops up
