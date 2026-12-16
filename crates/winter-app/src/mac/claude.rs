@@ -435,6 +435,8 @@ impl Claude {
                     open_bundle(GHOSTTY_BUNDLE);
                 }
             }
+            // tmux sets TERM_PROGRAM to "tmux" inside its panes
+            Host::Terminal(t) if t == "tmux" => jump_tmux(&session.cwd),
             Host::Terminal(t) if t == "Apple_Terminal" => open_bundle("com.apple.Terminal"),
             Host::Terminal(t) if t == "iTerm.app" => open_bundle("com.googlecode.iterm2"),
             Host::Terminal(t) if t == "vscode" => open_bundle("com.microsoft.VSCode"),
@@ -632,7 +634,113 @@ impl Claude {
 }
 
 fn open_bundle(bundle: &str) {
-    run_detached(Command::new("/usr/bin/open").arg("-b").arg(bundle));
+    let bundle = bundle.to_string();
+    // On a small thread: `open` and yabai each take a moment, and the app must not wait for them
+    let _ = std::thread::Builder::new().stack_size(64 * 1024).spawn(move || {
+        let _ = Command::new("/usr/bin/open").arg("-b").arg(&bundle).status();
+        focus_with_yabai(&bundle);
+    });
+}
+
+/// A session inside tmux: switch the attached tmux client to the pane running in the session's
+/// folder (preferring one running Claude Code), then bring forward the terminal that shows it.
+fn jump_tmux(cwd: &str) {
+    // tmux reports real paths (/private/tmp, not /tmp): compare both sides resolved
+    let real = |p: &str| std::fs::canonicalize(p).map(|r| r.to_string_lossy().into_owned()).unwrap_or_else(|_| p.trim_end_matches('/').to_string());
+    let cwd = real(cwd);
+    let _ = std::thread::Builder::new().stack_size(64 * 1024).spawn(move || {
+        let Some(tmux) = ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"]
+            .into_iter()
+            .find(|p| std::path::Path::new(p).exists())
+        else {
+            return;
+        };
+        let run = |args: &[&str]| -> Option<String> {
+            let out = Command::new(tmux).args(args).output().ok()?;
+            out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+        };
+        let panes = run(&["list-panes", "-a", "-F", "#{pane_id}\t#{pane_current_path}\t#{pane_current_command}"]).unwrap_or_default();
+        let mut pick: Option<(String, bool)> = None;
+        for line in panes.lines() {
+            let mut f = line.split('\t');
+            let (Some(id), Some(path), cmd) = (f.next(), f.next(), f.next().unwrap_or("")) else { continue };
+            if real(path) != cwd {
+                continue;
+            }
+            let claude = cmd.contains("claude") || cmd == "node";
+            if pick.as_ref().map_or(true, |(_, c)| claude && !c) {
+                pick = Some((id.to_string(), claude));
+            }
+        }
+        let clients = run(&["list-clients", "-F", "#{client_name}\t#{client_termname}"]).unwrap_or_default();
+        let client = clients.lines().next().map(|l| {
+            let mut f = l.split('\t');
+            (f.next().unwrap_or("").to_string(), f.next().unwrap_or("").to_string())
+        });
+        if let (Some((pane, _)), Some((name, _))) = (&pick, &client) {
+            let _ = run(&["switch-client", "-c", name, "-t", pane]);
+            let _ = run(&["select-window", "-t", pane]);
+            let _ = run(&["select-pane", "-t", pane]);
+        }
+        // The terminal tmux runs in: Ghostty unless the client says otherwise
+        let term = client.map(|(_, t)| t).unwrap_or_default();
+        let bundle = if term.contains("iterm") {
+            "com.googlecode.iterm2"
+        } else if term == "xterm-256color" && !std::path::Path::new("/Applications/Ghostty.app").exists() {
+            "com.apple.Terminal"
+        } else {
+            GHOSTTY_BUNDLE
+        };
+        let _ = Command::new("/usr/bin/open").arg("-b").arg(bundle).status();
+        focus_with_yabai(bundle);
+    });
+}
+
+/// With the yabai window manager, activating an app can leave none of its windows focused (and
+/// one on another Space out of sight). When yabai is installed, ask it to focus one of the app's
+/// windows: the one on the current Space if there is one, else the first that is not minimized.
+fn focus_with_yabai(bundle: &str) {
+    let Some(yabai) = ["/opt/homebrew/bin/yabai", "/usr/local/bin/yabai"].into_iter().find(|p| std::path::Path::new(p).exists())
+    else {
+        return;
+    };
+    let Some(pid) = running_pid(bundle) else { return };
+    let query = |args: &[&str]| -> Option<String> {
+        let out = Command::new(yabai).args(args).output().ok()?;
+        out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    let Some(windows) = query(&["-m", "query", "--windows"]) else { return };
+    let space = query(&["-m", "query", "--spaces", "--space"]).and_then(|s| field(&s, "index"));
+    let mut pick = None;
+    for w in windows.split("},{").chain(std::iter::empty()) {
+        if field(w, "pid").as_deref() != Some(&pid.to_string()) || field(w, "is-minimized").as_deref() == Some("true") {
+            continue;
+        }
+        let Some(id) = field(w, "id") else { continue };
+        let here = space.is_some() && field(w, "space") == space;
+        if here || pick.is_none() {
+            pick = Some(id);
+        }
+        if here {
+            break;
+        }
+    }
+    if let Some(id) = pick {
+        let _ = Command::new(yabai).args(["-m", "window", "--focus", &id]).status();
+    }
+}
+
+/// The value of `"key":value` in yabai's JSON (one object), without quotes
+fn field(json: &str, key: &str) -> Option<String> {
+    let k = format!("\"{key}\":");
+    let rest = &json[json.find(&k)? + k.len()..];
+    let end = rest.find([',', '\n', '}']).unwrap_or(rest.len());
+    Some(rest[..end].trim().trim_matches('"').to_string())
+}
+
+fn running_pid(bundle: &str) -> Option<i32> {
+    let apps = objc2_app_kit::NSRunningApplication::runningApplicationsWithBundleIdentifier(&objc2_foundation::NSString::from_str(bundle));
+    apps.iter().next().map(|a| a.processIdentifier())
 }
 
 /// Start a short helper program and reap it on a small thread. False when it could not start.
