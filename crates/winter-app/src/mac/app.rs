@@ -333,6 +333,7 @@ impl App {
             if !running {
                 // Nothing is drawn: give back drawables and buffers
                 o.renderer.release();
+                o.strip.release();
             }
         }
         if !running {
@@ -482,7 +483,7 @@ impl App {
             status,
             snowman,
         };
-        festive_art.draw(&mut f, &model.festive, &view);
+        festive_art.draw_scene(&mut f, &model.festive, &view);
         let cursor = (model.cursor.x, model.cursor.y);
         let mut wants_mouse = false;
         if let Some(d) = model.display_mut(id) {
@@ -491,6 +492,21 @@ impl App {
             }
             wants_mouse = d.play.wants_mouse(cursor);
         }
+        f.finish();
+        // The lights, sharp, in their own band
+        let view = DisplayView {
+            display_id: id,
+            display: o.rect,
+            top_inset: o.top_inset,
+            time: model.time(),
+            settings: model.settings(),
+            surfaces: &model.surfaces,
+            wind: &model.wind,
+            status,
+            snowman,
+        };
+        let mut f = o.strip.begin(&mut self.gpu);
+        festive_art.draw_lights(&mut f, &view);
         f.finish();
         // Play Mode: catch clicks only over a snowball
         o.set_capture(wants_mouse);
