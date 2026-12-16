@@ -87,7 +87,7 @@ fn twinkle(index: usize, time: f64) -> f64 {
 }
 
 /// Seconds the strand shows a finished session (or an error) before it fades back
-pub const DONE_BLINK: f64 = 4.0;
+pub const DONE_BLINK: f64 = 6.0;
 /// Width of the strand shown for status while the lights are off (pt)
 pub const STATUS_STRAND: f64 = 320.0;
 const AMBER: [f64; 3] = [1.0, 0.62, 0.1];
@@ -123,8 +123,8 @@ impl StatusGlow {
         let breath = 0.5 + 0.5 * (time * 1.6).sin();
         match self {
             StatusGlow::None | StatusGlow::Working => None,
-            StatusGlow::Waiting => Some(StatusBulb { color: AMBER, level: 0.6 + 0.3 * breath, glow: 0.3 + 0.15 * breath }),
-            StatusGlow::Input => Some(StatusBulb { color: SKY, level: 0.6 + 0.3 * breath, glow: 0.3 + 0.15 * breath }),
+            StatusGlow::Waiting => Some(StatusBulb { color: AMBER, level: 0.75 + 0.25 * breath, glow: 0.6 + 0.4 * breath }),
+            StatusGlow::Input => Some(StatusBulb { color: SKY, level: 0.75 + 0.25 * breath, glow: 0.6 + 0.4 * breath }),
             StatusGlow::Done { since } => {
                 let t = time - since;
                 if !(0.0..DONE_BLINK).contains(&t) {
@@ -133,7 +133,7 @@ impl StatusGlow {
                 // Happy green and gold, then a soft fade back
                 let fade = fade_out(t);
                 let color = HAPPY[index % HAPPY.len()];
-                Some(StatusBulb { color, level: (0.65 + 0.3 * level) * fade, glow: 0.45 * fade })
+                Some(StatusBulb { color, level: (0.75 + 0.25 * level) * fade, glow: fade })
             }
             StatusGlow::Error { since } => {
                 let t = time - since;
@@ -141,7 +141,7 @@ impl StatusGlow {
                     return None;
                 }
                 let fade = fade_out(t);
-                Some(StatusBulb { color: RED, level: 0.8 * fade, glow: 0.35 * fade })
+                Some(StatusBulb { color: RED, level: 0.9 * fade, glow: 0.9 * fade })
             }
         }
     }
@@ -415,11 +415,17 @@ impl FestiveArt {
             match pass {
                 0 => {
                     let (size, alpha) = match halo {
-                        Some(h) => (30.0 + 6.0 * h, h.min(0.5)),
+                        // An event: a halo up to twice the usual size and nearly opaque at its core
+                        Some(h) => (30.0 + 30.0 * h, (0.35 + 0.5 * h).min(0.85)),
                         None => (30.0, (0.3 * level).min(0.6)),
                     };
                     let g = Sprite::new(p.0 as f32, (p.1 - 4.0) as f32, size as f32, size as f32, 0, 0).additive();
                     put(sink, g, self.light_glow, layer::FRONT, rgba(col[0], col[1], col[2], alpha));
+                    if let Some(h) = halo {
+                        // ...and a wide, faint bloom around it, so the whole strand lights the menu bar edge
+                        let b = Sprite::new(p.0 as f32, (p.1 - 6.0) as f32, 96.0, 96.0, 0, 0).additive();
+                        put(sink, b, self.light_glow, layer::FRONT, rgba(col[0], col[1], col[2], 0.3 * h));
+                    }
                 }
                 1 => {
                     if let Some(q) = prev {
