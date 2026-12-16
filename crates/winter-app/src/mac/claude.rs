@@ -499,8 +499,10 @@ impl Claude {
             Host::Ghostty => reply_ghostty(cwd, text),
             Host::Terminal(t) if t == "tmux" => reply_tmux(cwd, text),
             Host::ClaudeApp | Host::Unknown => {
-                if !winter_platform::DockTracker::has_access() {
-                    // macOS asks once; until then the reply waits on the clipboard
+                // Ask macOS for Accessibility at most once per launch; until it is granted the reply
+                // waits on the clipboard
+                static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+                if !winter_platform::DockTracker::has_access() && !ASKED.swap(true, std::sync::atomic::Ordering::Relaxed) {
                     winter_platform::DockTracker::request_access();
                 }
                 reply_claude_app(session.clone(), text);
