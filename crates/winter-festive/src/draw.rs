@@ -8,6 +8,7 @@
 //! Trail sparkles, glows and the shooting star are powder grains; the renderer draws those.
 
 use crate::art;
+use crate::pet;
 use crate::controller::{Festive, BASE_SCALE, FLYOVER_SIZE};
 use crate::raster::Canvas;
 use crate::xform::Affine;
@@ -26,6 +27,152 @@ pub struct DisplayView<'a> {
     pub settings: &'a AppSettings,
     pub surfaces: &'a SurfaceManager,
     pub wind: &'a WindField,
+    /// Claude Code session status shown on the light strand
+    pub status: StatusGlow,
+    /// Seconds since a Claude card last popped up (`f64::INFINITY` if none): the strand flickers
+    /// in the status colours for [`ALERT_SECS`] after
+    pub alert_age: f64,
+    /// Claude Code session status shown by the Claude pet
+    pub pet: PetMood,
+}
+
+/// What the Claude pet in the bottom-right corner of the main display shows
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum PetMood {
+    /// Not connected to Claude Code, or switched off
+    #[default]
+    Hidden,
+    /// Connected, nothing going on: stands and bobs a little
+    Idle,
+    /// A session is working: the working pose, a "…" bubble
+    Working,
+    /// A permission request or a question waits: the alert pose, an orange "!" bubble
+    Waiting,
+    /// A session finished at `since` (same clock as [`DisplayView::time`]): the happy pose, two
+    /// small hops, a green tick
+    Done { since: f64 },
+    /// A session stopped with an error at `since`: the error pose, a red "!" bubble
+    Error { since: f64 },
+}
+
+/// Seconds the pet shows a finished session or an error
+pub const PET_NEWS: f64 = 8.0;
+/// Distance of the pet's centre from the right edge of the display (pt)
+pub const PET_INSET: f64 = 56.0;
+
+/// Claude Code session status on the light strand under the menu bar. Each event has its own
+/// colour and glow. Done, waiting and error show even when the Christmas lights are off: a short
+/// strand appears in the middle while there is something to show.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum StatusGlow {
+    #[default]
+    None,
+    /// A session runs. The strand shows nothing for it (kept for later themes)
+    Working,
+    /// A permission request waits: the bulbs breathe amber, slowly
+    Waiting,
+    /// A session asks a question and waits for an answer: the bulbs breathe blue, slowly
+    Input,
+    /// A session finished at `since` (same clock as [`DisplayView::time`]): the bulbs turn green
+    /// and gold for a moment, then fade back
+    Done { since: f64 },
+    /// A finished session's card is still up, unread: the bulbs breathe green and gold, gently,
+    /// until it is dismissed or the session goes back to work
+    Unread,
+    /// A session stopped on an error at `since`: the bulbs turn red for a moment, then fade back
+    Error { since: f64 },
+}
+
+/// How bright bulb `index` is at `time`
+fn twinkle(index: usize, time: f64) -> f64 {
+    // Steady: only a slow, gentle drift. The lights flicker only when a Claude card needs you.
+    let n = ((lights::brightness(index, time) - 0.775) / 0.225).clamp(0.0, 1.0);
+    0.85 + 0.15 * n
+}
+
+/// Seconds the strand flickers when a Claude card pops up
+pub const ALERT_SECS: f64 = 5.0;
+/// Warm incandescent light, mixed into every halo for the Christmas glow
+const WARM_GLOW: [f64; 3] = [1.0, 0.72, 0.38];
+
+/// Seconds the strand shows a finished session (or an error) before it fades back
+pub const DONE_BLINK: f64 = 6.0;
+/// Width of the strand shown for status while the lights are off (pt)
+pub const STATUS_STRAND: f64 = 320.0;
+const AMBER: [f64; 3] = [1.0, 0.62, 0.1];
+const SKY: [f64; 3] = [0.25, 0.6, 1.0];
+const RED: [f64; 3] = [1.0, 0.16, 0.12];
+/// Happy colours for a finished session: green and gold
+const HAPPY: [[f64; 3]; 2] = [[0.3, 0.9, 0.42], [1.0, 0.8, 0.3]];
+
+/// One bulb as the status shows it
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StatusBulb {
+    pub color: [f64; 3],
+    /// Bulb brightness, 0...1
+    pub level: f64,
+    /// How strong the halo around the bulb is, 0...1
+    pub glow: f64,
+}
+
+impl StatusGlow {
+    /// The two colours the strand flickers between when a card pops up
+    pub fn alert_colors(self) -> [[f64; 3]; 2] {
+        match self {
+            StatusGlow::Waiting => [AMBER, WARM_GLOW],
+            StatusGlow::Input => [SKY, [0.85, 0.93, 1.0]],
+            StatusGlow::Error { .. } => [RED, WARM_GLOW],
+            _ => HAPPY,
+        }
+    }
+
+    /// Whether the status has something to show at `time` when the Christmas lights are off
+    pub fn shows(self, time: f64) -> bool {
+        match self {
+            StatusGlow::None | StatusGlow::Working => false,
+            StatusGlow::Waiting | StatusGlow::Input | StatusGlow::Unread => true,
+            StatusGlow::Done { since } | StatusGlow::Error { since } => (0.0..DONE_BLINK).contains(&(time - since)),
+        }
+    }
+
+    /// Bulb `index` of `count` at `time`. `base` is the bulb's own colour and `level` its own
+    /// twinkle, used where the status only tints the strand. `None`: the bulb is not affected.
+    pub fn bulb(self, index: usize, _count: usize, _base: [f64; 3], level: f64, time: f64) -> Option<StatusBulb> {
+        // A slow, gentle breath (about 4 s a cycle); each bulb keeps a little of its own twinkle
+        let breath = 0.5 + 0.5 * (time * 1.6).sin();
+        match self {
+            StatusGlow::None | StatusGlow::Working => None,
+            StatusGlow::Waiting => Some(StatusBulb { color: AMBER, level: 0.75 + 0.25 * breath, glow: 0.6 + 0.4 * breath }),
+            StatusGlow::Input => Some(StatusBulb { color: SKY, level: 0.75 + 0.25 * breath, glow: 0.6 + 0.4 * breath }),
+            // Green and yellow, held still, until the card is read
+            StatusGlow::Unread => Some(StatusBulb { color: HAPPY[index % HAPPY.len()], level: 0.95, glow: 0.6 }),
+            StatusGlow::Done { since } => {
+                let t = time - since;
+                if !(0.0..DONE_BLINK).contains(&t) {
+                    return None;
+                }
+                // Happy green and gold, then a soft fade back
+                let fade = fade_out(t);
+                // Green and yellow, bulb by bulb, held still (the swapping is only for the pop-up)
+                let color = HAPPY[index % HAPPY.len()];
+                let _ = level;
+                Some(StatusBulb { color, level: fade, glow: fade })
+            }
+            StatusGlow::Error { since } => {
+                let t = time - since;
+                if !(0.0..DONE_BLINK).contains(&t) {
+                    return None;
+                }
+                let fade = fade_out(t);
+                Some(StatusBulb { color: RED, level: 0.9 * fade, glow: 0.9 * fade })
+            }
+        }
+    }
+}
+
+/// 1 for the first part of the status time, falling to 0 over its last 2 s
+fn fade_out(t: f64) -> f64 {
+    ((DONE_BLINK - t) / 2.0).clamp(0.0, 1.0)
 }
 
 /// Atlas slots of the festive artwork. Make once with [`FestiveArt::register`] and share across
@@ -42,6 +189,20 @@ pub struct FestiveArt {
     pub light_glow: u16,
     pub solid: u16,
     pub frost: [u16; 3],
+    /// The Claude pet's poses in [`pet::PetPose::ALL`] order; [`NO_SLOT`] until
+    /// [`FestiveArt::register_pet`] has art
+    pub pet: [u16; 5],
+    /// Each pose's size (pt) and where its feet are (fraction from its bottom-left)
+    pub pet_size: [(f32, f32); 5],
+    pub pet_feet: [(f32, f32); 5],
+    /// Each pose's head top above its feet (pt), where the cap goes
+    pub pet_head: [f32; 5],
+    /// The Santa cap on the pet
+    pub cap: u16,
+    /// A rosy cheek, drawn twice on the pet
+    pub blush: u16,
+    /// Alert, done, error, busy
+    pub bubbles: [u16; 4],
 }
 
 const MULTI: [[f64; 3]; 5] = [[1.0, 0.25, 0.22], [0.25, 0.85, 0.35], [1.0, 0.78, 0.25], [0.3, 0.55, 1.0], [1.0, 0.45, 0.75]];
@@ -93,14 +254,44 @@ impl FestiveArt {
             light_glow: reg(sink, "festive.lightglow", art::light_glow()),
             solid: reg(sink, "festive.solid", art::solid()),
             frost,
+            pet: [NO_SLOT; 5],
+            pet_size: [(0.0, 0.0); 5],
+            pet_feet: [(0.5, 0.0); 5],
+            pet_head: [27.0; 5],
+            cap: reg(sink, "festive.santacap", art::santa_cap()),
+            blush: reg(sink, "festive.blush", art::blush()),
+            bubbles: [
+                reg(sink, "festive.bubble.alert", art::bubble(art::BubbleMark::Alert)),
+                reg(sink, "festive.bubble.done", art::bubble(art::BubbleMark::Done)),
+                reg(sink, "festive.bubble.error", art::bubble(art::BubbleMark::Error)),
+                reg(sink, "festive.bubble.busy", art::bubble(art::BubbleMark::Busy)),
+            ],
+        }
+    }
+
+    /// Put the Claude pet's poses in the atlas (see [`pet::load`]). Without this the pet is not drawn.
+    pub fn register_pet(&mut self, sink: &mut dyn SpriteSink, art: &pet::PetArt) {
+        for (i, img) in art.poses.iter().take(5).enumerate() {
+            self.pet[i] = sink.atlas_slot(&format!("festive.pet.{i}"), img.w_px, img.h_px, &img.rgba);
+            let (w, h) = img.size_pt();
+            self.pet_size[i] = (w as f32, h as f32);
+            self.pet_feet[i] = (img.feet.0 as f32, img.feet.1 as f32);
+            self.pet_head[i] = img.head as f32;
         }
     }
 
     /// Push this frame's festive sprites for one display. Allocates nothing.
     pub fn draw(&self, sink: &mut dyn SpriteSink, festive: &Festive, v: &DisplayView<'_>) {
+        self.draw_lights(sink, v);
+        self.draw_scene(sink, festive, v);
+    }
+
+    /// Everything [`draw`](Self::draw) pushes except the lights, for an app that draws the lights
+    /// into a sharper layer of their own with [`draw_lights`](Self::draw_lights).
+    pub fn draw_scene(&self, sink: &mut dyn SpriteSink, festive: &Festive, v: &DisplayView<'_>) {
         self.draw_frost(sink, v);
         self.draw_penguin(sink, festive, v);
-        self.draw_lights(sink, v);
+        self.draw_pet(sink, v);
         let s = v.settings;
         let alpha = festive.companion_alpha();
         if alpha > 0.01 {
@@ -191,14 +382,23 @@ impl FestiveArt {
     /// so that string trailed visibly behind a dragged window and was dropped.)
     pub fn draw_lights(&self, sink: &mut dyn SpriteSink, v: &DisplayView<'_>) {
         let s = v.settings;
-        if s.lights == LightMode::Off {
+        let glow = v.status;
+        let alert = (v.alert_age < ALERT_SECS).then(|| 1.0 - v.alert_age / ALERT_SECS);
+        if s.lights == LightMode::Off && !glow.shows(v.time) && alert.is_none() {
             return;
         }
         let d = v.display;
         let top = v.top_inset.max(2.0);
         let wind = v.wind.sample(d.min_x + d.width / 2.0, d.max_y() - 40.0).0;
+        let (min_x, max_x) = if s.lights == LightMode::Off {
+            let mid = d.min_x + d.width / 2.0;
+            let half = (STATUS_STRAND / 2.0).min(d.width / 2.0 - 10.0);
+            (mid - half, mid + half)
+        } else {
+            (d.min_x + 10.0, d.max_x() - 10.0)
+        };
         for pass in 0..3 {
-            self.light_string(sink, s, v.time, wind, pass, d.min_x + 10.0, d.max_x() - 10.0, d.max_y() - top, 0, |_| true);
+            self.light_string(sink, s, v.time, wind, pass, min_x, max_x, d.max_y() - top, 0, glow, alert, |_| true);
         }
     }
 
@@ -216,6 +416,8 @@ impl FestiveArt {
         max_x: f64,
         y: f64,
         seed_index: usize,
+        glow: StatusGlow,
+        alert: Option<f64>,
         visible: impl Fn(f64) -> bool,
     ) {
         let spacing = s.light_spacing.max(4.0);
@@ -231,12 +433,41 @@ impl FestiveArt {
             // The string stirs a little in the wind
             let sway = (time * 1.3 + i as f64 * 0.7).sin() * (0.4 + wind.abs() / 60.0).min(1.6);
             let p = (x + sway, y - 1.0 - lights::sag(offset));
-            let col = if s.lights == LightMode::Warm { WARM } else { MULTI[(i + seed_index) % MULTI.len()] };
-            let level = lights::brightness(i + seed_index * 31, time) * s.light_brightness;
+            let base = if s.lights == LightMode::Warm { WARM } else { MULTI[(i + seed_index) % MULTI.len()] };
+            let own = twinkle(i + seed_index * 31, time);
+            // A status recolours the bulb and gives it a bigger, stronger halo
+            let (col, level, halo) = match glow.bulb(i, n, base, own, time) {
+                Some(b) => (b.color, b.level * s.light_brightness.max(1.0), Some(b.glow)),
+                None => (base, own * s.light_brightness, None),
+            };
+            // A card just popped up: every bulb flickers hard between the event's two colours
+            let (col, level, halo) = match alert {
+                Some(_) => {
+                    // Neighbouring bulbs take the two colours, and they swap a few times a second
+                    let pal = glow.alert_colors();
+                    let pick = ((time * 4.0) as usize + i) % 2;
+                    (pal[pick], 1.0, Some(1.0))
+                }
+                None => (col, level, halo),
+            };
             match pass {
                 0 => {
-                    let g = Sprite::new(p.0 as f32, (p.1 - 4.0) as f32, 30.0, 30.0, 0, 0).additive();
-                    put(sink, g, self.light_glow, layer::FRONT, rgba(col[0], col[1], col[2], (0.3 * level).min(0.6)));
+                    let (size, alpha) = match halo {
+                        // An event: a halo up to twice the usual size and nearly opaque at its core
+                        Some(h) => (40.0 + 14.0 * h, (0.45 + 0.25 * h).min(0.75)),
+                        None => (50.0, (0.95 * level).min(1.0)),
+                    };
+                    // Every halo leans warm, like old incandescent Christmas bulbs
+                    let w = if halo.is_some() { 0.15 } else { 0.4 };
+                    let gc = [0, 1, 2].map(|k| col[k] * (1.0 - w) + WARM_GLOW[k] * w);
+                    // Glows blend normally, not additively: the overlay is transparent, and light added
+                    // with zero alpha is dropped when the window is composited, so additive halos
+                    // never reached the screen
+                    let g = Sprite::new(p.0 as f32, (p.1 - 4.0) as f32, size as f32, size as f32, 0, 0);
+                    put(sink, g, self.light_glow, layer::FRONT, rgba(gc[0], gc[1], gc[2], alpha));
+                    // A soft warm haze shared along the strand
+                    let haze = Sprite::new(p.0 as f32, (p.1 - 6.0) as f32, 70.0, 56.0, 0, 0);
+                    put(sink, haze, self.light_glow, layer::FRONT, rgba(WARM_GLOW[0], WARM_GLOW[1], WARM_GLOW[2], 0.3 * level.min(1.0)));
                 }
                 1 => {
                     if let Some(q) = prev {
@@ -293,6 +524,76 @@ impl FestiveArt {
                 let spr = Affine::node(x, y, 0.0, flip, 1.0).sprite(side, side, (0.0, 0.0));
                 put(sink, spr, tex[k], layer::FESTIVE_BEHIND, rgba(1.0, 1.0, 1.0, alpha));
             }
+        }
+    }
+
+    // MARK: Claude pet
+
+    /// The Claude pet in the bottom-right corner of the main display (the one at the global origin),
+    /// standing on the snow there, with a Santa cap. It is drawn in front of windows so it can always
+    /// be seen; it is small and the overlay lets clicks through.
+    pub fn draw_pet(&self, sink: &mut dyn SpriteSink, v: &DisplayView<'_>) {
+        let mood = match v.pet {
+            PetMood::Done { since } | PetMood::Error { since } if v.time - since >= PET_NEWS => PetMood::Idle,
+            m => m,
+        };
+        let (pose, bubble) = match mood {
+            PetMood::Hidden => return,
+            PetMood::Idle => (0, None),
+            PetMood::Working => (1, Some(3)),
+            PetMood::Waiting => (2, Some(0)),
+            PetMood::Done { .. } => (3, Some(1)),
+            PetMood::Error { .. } => (4, Some(2)),
+        };
+        if self.pet[pose] == NO_SLOT {
+            return; // no Clawd on Desk art
+        }
+        let d = v.display;
+        if d.min_x != 0.0 || d.min_y != 0.0 {
+            return; // only on the main display
+        }
+        let t = v.time;
+        let a = v.settings.animation.max(0.2);
+        let x = (d.max_x() - PET_INSET).round();
+        let ground = v
+            .surfaces
+            .surface(SurfaceManager::ground_id(v.display_id))
+            .and_then(|g| g.field.col(x).map(|c| g.field.surface(c)))
+            .unwrap_or(d.min_y);
+        let ground = ground.clamp(d.min_y, d.min_y + 120.0);
+
+        // Calm motion in whole points so the pixel art stays crisp
+        let lift = match mood {
+            PetMood::Done { since } if t - since < 1.6 => ((t - since) * std::f64::consts::PI * 1.25).sin().abs() * 4.0 * a,
+            PetMood::Working => ((t * 4.0).sin() * 0.5 + 0.5) * 1.0 * a,
+            PetMood::Idle => ((t * 1.5).sin() * 0.5 + 0.5) * 1.0 * a,
+            _ => 0.0,
+        };
+        let y = (ground - 1.0 + lift).round();
+        let white = [255u8; 4];
+        let front = layer::FRONT;
+        let (w, h) = self.pet_size[pose];
+        let feet = self.pet_feet[pose];
+        let node = Affine::node(x, y, 0.0, 1.0, 1.0);
+        put(sink, node.sprite(w as f64, h as f64, (feet.0 as f64, feet.1 as f64)), self.pet[pose], front, white);
+
+        // The cap sits on the head: its brim's bottom a unit below the head's top edge
+        let u = pet::PT_PER_UNIT;
+        let head_top = y + (self.pet_head[pose] as f64).round();
+        let cap = Affine::node(x, head_top - u, 0.0, 1.0, 1.0);
+        put(sink, cap.sprite(art::SANTA_CAP.0, art::SANTA_CAP.1, (0.5, 0.0)), self.cap, front, white);
+
+        // Rosy cheeks just under and outside the eyes (eyes at 3 units either side, 2 to 4 below the
+        // head top)
+        for side in [-1.0, 1.0] {
+            let cheek = Affine::node(x + side * 4.0 * u, head_top - 4.5 * u, 0.0, 1.0, 1.0);
+            put(sink, cheek.sprite(art::BLUSH.0, art::BLUSH.1, (0.5, 0.5)), self.blush, front, white);
+        }
+
+        // The bubble floats just right of the cap's pompom, its tail pointing at the head
+        if let Some(b) = bubble {
+            let tail = Affine::node(x + 6.0 * u, head_top + 1.0 * u, 0.0, 1.0, 1.0);
+            put(sink, tail.sprite(art::BUBBLE.0, art::BUBBLE.1, (0.0, 0.0)), self.bubbles[b], front, white);
         }
     }
 

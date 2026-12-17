@@ -15,6 +15,8 @@ struct Sim {
     festive: Festive,
     settings: AppSettings,
     time: f64,
+    status: StatusGlow,
+    pet: PetMood,
 }
 
 impl Sim {
@@ -34,6 +36,8 @@ impl Sim {
             festive: Festive::new(7),
             settings,
             time: 0.0,
+            status: StatusGlow::None,
+            pet: PetMood::Hidden,
         }
     }
 
@@ -60,6 +64,9 @@ impl Sim {
             settings: &self.settings,
             surfaces: &self.surfaces,
             wind: &self.wind,
+            status: self.status,
+            alert_age: f64::INFINITY,
+            pet: self.pet,
         }
     }
 
@@ -198,9 +205,9 @@ fn drawing_registers_art_once_and_pushes_expected_sprites() {
     let mut s = Sim::new();
     let mut sink = RecordingSink::default();
     let art = FestiveArt::register(&mut sink);
-    assert_eq!(sink.slots.len(), 12);
+    assert_eq!(sink.slots.len(), 18); // 12 festive textures + the Santa cap, a blush and 4 bubbles for the Claude pet
     let atlas_bytes: u32 = sink.slots.iter().map(|(_, w, h)| w * h * 4).sum();
-    assert!(atlas_bytes < 300_000, "festive art uses {atlas_bytes} bytes");
+    assert!(atlas_bytes < 340_000, "festive art uses {atlas_bytes} bytes");
 
     // Nothing on: nothing drawn
     art.draw(&mut sink, &s.festive, &s.view());
@@ -225,8 +232,10 @@ fn drawing_registers_art_once_and_pushes_expected_sprites() {
     let bulbs = sink.sprites.iter().filter(|p| p.tex == art.bulb).count();
     let glows = sink.sprites.iter().filter(|p| p.tex == art.light_glow).count();
     let top = lights::count(1420.0, s.settings.light_spacing) + 1;
-    assert!(bulbs == top && bulbs == glows, "bulbs {bulbs}, top string {top}");
-    assert!(sink.sprites.iter().filter(|p| p.tex == art.light_glow).all(|p| p._pad & 1 == 1));
+    // Each bulb has its own halo and a share of the warm haze along the strand
+    assert!(bulbs == top && glows == 2 * bulbs, "bulbs {bulbs}, glows {glows}, top string {top}");
+    // Light halos blend normally: additive light on the transparent overlay never reaches the screen
+    assert!(sink.sprites.iter().filter(|p| p.tex == art.light_glow).all(|p| p._pad & 1 == 0));
     // Bulbs hang just under the menu bar
     let first = sink.sprites.iter().find(|p| p.tex == art.bulb).unwrap();
     assert!(first.y < 900.0 - 24.0 && first.y > 900.0 - 24.0 - 14.0);
@@ -256,4 +265,172 @@ fn frost_grows_on_still_windows_and_penguin_stands_on_snow() {
     let ground = &s.surfaces.surface(SurfaceManager::ground_id(1)).unwrap().field;
     let covered = !ground.col(x).is_some_and(|c| ground.visible()[c]);
     assert_eq!(peng, if covered { 0 } else { 1 });
+}
+
+#[test]
+fn status_glow_draws_when_lights_off() {
+    let mut s = Sim::new();
+    let mut sink = RecordingSink::default();
+    let art = FestiveArt::register(&mut sink);
+    s.settings.lights = LightMode::Off;
+    s.step(&CursorState::default());
+    let bulbs = |sink: &RecordingSink| sink.sprites.iter().filter(|p| p.tex == art.bulb).count();
+
+    sink.sprites.clear();
+    art.draw(&mut sink, &s.festive, &s.view());
+    assert_eq!(bulbs(&sink), 0, "lights off and no status: nothing");
+
+    // A waiting session: a short amber strand in the middle of the menu bar
+    sink.sprites.clear();
+    s.status = StatusGlow::Waiting;
+    art.draw(&mut sink, &s.festive, &s.view());
+    let n = bulbs(&sink);
+    assert!(n > 4 && n <= (STATUS_STRAND / s.settings.light_spacing) as usize + 1, "{n} bulbs");
+    assert!(sink.sprites.iter().filter(|p| p.tex == art.bulb).all(|p| (p.x - 720.0).abs() <= STATUS_STRAND as f32 / 2.0 + 2.0));
+    let amber = sink.sprites.iter().find(|p| p.tex == art.bulb).unwrap().rgba;
+    assert!(amber[0] > amber[2], "amber, not blue: {amber:?}");
+
+    // Done: blinks for a few seconds, then goes away
+    s.status = StatusGlow::Done { since: s.time };
+    sink.sprites.clear();
+    art.draw(&mut sink, &s.festive, &s.view());
+    assert!(bulbs(&sink) > 0);
+    s.status = StatusGlow::Done { since: s.time - DONE_BLINK - 0.1 };
+    sink.sprites.clear();
+    art.draw(&mut sink, &s.festive, &s.view());
+    assert_eq!(bulbs(&sink), 0);
+
+    // With lights on, the full strand takes the status colour
+    s.settings.lights = LightMode::Multi;
+    s.status = StatusGlow::Waiting;
+    sink.sprites.clear();
+    art.draw(&mut sink, &s.festive, &s.view());
+    let colours: std::collections::HashSet<[u8; 4]> =
+        sink.sprites.iter().filter(|p| p.tex == art.bulb).map(|p| p.rgba).collect();
+    assert_eq!(colours.len(), 1, "every bulb shows the status colour");
+}
+
+#[test]
+fn each_status_has_its_own_colour() {
+    let mut s = Sim::new();
+    let mut sink = RecordingSink::default();
+    let art = FestiveArt::register(&mut sink);
+    s.settings.lights = LightMode::Off;
+    s.step(&CursorState::default());
+    let mut bulbs = |s: &Sim, status: StatusGlow| {
+        sink.sprites.clear();
+        let mut s2 = s.view();
+        s2.status = status;
+        art.draw(&mut sink, &s.festive, &s2);
+        sink.sprites.iter().filter(|p| p.tex == art.bulb).map(|p| p.rgba).collect::<Vec<_>>()
+    };
+    let t = s.time;
+
+    // Done: green and yellow, no blue, no red
+    let done = bulbs(&s, StatusGlow::Done { since: t - 1.0 });
+    assert!(done.iter().any(|c| c[1] > c[0] && c[1] > c[2]), "some green: {done:?}");
+    assert!(done.iter().all(|c| c[1] > c[2]), "never blue: {done:?}");
+
+    // Waiting for an answer: blue
+    let input = bulbs(&s, StatusGlow::Input);
+    assert!(!input.is_empty() && input.iter().all(|c| c[2] > c[0]), "blue: {input:?}");
+
+    // Error: red, then gone
+    let error = bulbs(&s, StatusGlow::Error { since: t - 0.5 });
+    assert!(!error.is_empty() && error.iter().all(|c| c[0] > 2 * c[1] && c[0] > 2 * c[2]), "red: {error:?}");
+    assert!(bulbs(&s, StatusGlow::Error { since: t - DONE_BLINK - 0.1 }).is_empty());
+
+    // Working shows nothing on its own
+    assert!(bulbs(&s, StatusGlow::Working).is_empty());
+}
+
+#[test]
+fn status_halo_is_clearly_bigger_than_a_plain_twinkle() {
+    let mut s = Sim::new();
+    let mut sink = RecordingSink::default();
+    let art = FestiveArt::register(&mut sink);
+    s.settings.lights = LightMode::Multi;
+    s.step(&CursorState::default());
+    let mut biggest = |status: StatusGlow| {
+        sink.sprites.clear();
+        let mut v = s.view();
+        v.status = status;
+        art.draw(&mut sink, &s.festive, &v);
+        // Each bulb's own halo is square; the warm haze along the strand is wider than tall
+        sink.sprites.iter().filter(|p| p.tex == art.light_glow && p.w == p.h).map(|p| p.w).fold(0.0f32, f32::max)
+    };
+    let plain = biggest(StatusGlow::None);
+    let done = biggest(StatusGlow::Done { since: s.time - 0.5 });
+    // Events glow a little more than the plain lights, without a wide bloom
+    assert!(done > plain, "an event halo stands out: {plain} → {done}");
+    assert!(biggest(StatusGlow::Waiting) > plain);
+}
+
+/// A stand-in for a Clawd on Desk SVG (the real art is not in this repo): a clay-orange body on the
+/// Clawd grid
+const PET_FIXTURE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-15 -25 45 45" width="500" height="500">
+  <rect x="2" y="6" width="11" height="7" fill="#DE886D"/>
+  <rect x="3" y="13" width="9" height="2" fill="#DE886D"/>
+</svg>"##;
+
+#[test]
+fn claude_pet_shows_status_on_the_main_display() {
+    let mut s = Sim::new();
+    let mut sink = RecordingSink::default();
+    let mut art = FestiveArt::register(&mut sink);
+    s.step(&CursorState::default());
+    let count = |sink: &RecordingSink, tex: u16| sink.sprites.iter().filter(|p| p.tex == tex).count();
+
+    // Without Clawd on Desk art there is no pet, even when connected
+    s.pet = PetMood::Idle;
+    sink.sprites.clear();
+    art.draw(&mut sink, &s.festive, &s.view());
+    assert_eq!(count(&sink, art.cap), 0, "no art, no pet");
+
+    let img = winter_festive::pet::render(PET_FIXTURE.as_bytes()).unwrap();
+    let poses = (0..5).map(|_| winter_festive::pet::PetImage { w_px: img.w_px, h_px: img.h_px, rgba: img.rgba.clone(), feet: img.feet, head: img.head }).collect();
+    art.register_pet(&mut sink, &winter_festive::pet::PetArt { poses });
+
+    s.pet = PetMood::Hidden;
+    sink.sprites.clear();
+    art.draw(&mut sink, &s.festive, &s.view());
+    assert_eq!(count(&sink, art.pet[0]), 0, "hidden until Claude Code is connected");
+
+    s.pet = PetMood::Idle;
+    sink.sprites.clear();
+    art.draw(&mut sink, &s.festive, &s.view());
+    assert_eq!(count(&sink, art.pet[0]), 1);
+    assert_eq!(count(&sink, art.cap), 1, "a Santa cap");
+    assert!(art.bubbles.iter().all(|b| count(&sink, *b) == 0), "no bubble while idle");
+    let body = sink.sprites.iter().find(|p| p.tex == art.pet[0]).unwrap();
+    assert!(body.layer == layer::FRONT && body.x > 1300.0 && body.y < 120.0, "bottom right: {} {}", body.x, body.y);
+    let cap = sink.sprites.iter().find(|p| p.tex == art.cap).unwrap();
+    assert!(cap.y > body.y, "the cap is above the feet");
+
+    for (mood, pose, bubble) in [
+        (PetMood::Working, 1, art.bubbles[3]),
+        (PetMood::Waiting, 2, art.bubbles[0]),
+        (PetMood::Done { since: s.time }, 3, art.bubbles[1]),
+        (PetMood::Error { since: s.time }, 4, art.bubbles[2]),
+    ] {
+        s.pet = mood;
+        sink.sprites.clear();
+        art.draw(&mut sink, &s.festive, &s.view());
+        assert_eq!(count(&sink, art.pet[pose]), 1, "{mood:?}");
+        assert_eq!(count(&sink, bubble), 1, "{mood:?}");
+    }
+
+    // Old news: back to idle
+    s.pet = PetMood::Done { since: s.time - PET_NEWS - 1.0 };
+    sink.sprites.clear();
+    art.draw(&mut sink, &s.festive, &s.view());
+    assert!(art.bubbles.iter().all(|b| count(&sink, *b) == 0));
+
+    // Not on a second display
+    let mut v = s.view();
+    v.display = Rect::new(1440.0, 0.0, 1280.0, 800.0);
+    v.pet = PetMood::Waiting;
+    sink.sprites.clear();
+    art.draw(&mut sink, &s.festive, &v);
+    assert_eq!(count(&sink, art.cap), 0);
 }

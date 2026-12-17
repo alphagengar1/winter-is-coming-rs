@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol};
 use objc2::{define_class, msg_send, DefinedClass, MainThreadMarker, MainThreadOnly, Message};
-use objc2_app_kit::{NSApplication, NSApplicationDelegate, NSMenu, NSMenuDelegate, NSMenuItem, NSWindowDelegate};
+use objc2_app_kit::{NSApplication, NSApplicationDelegate, NSButton, NSMenu, NSMenuDelegate, NSMenuItem, NSWindowDelegate};
 use objc2_foundation::NSNotification;
 
 use super::app::{App, MenuAction};
@@ -79,6 +79,21 @@ define_class!(
                     w.makeKeyAndOrderFront(None);
                 }
             }
+        }
+
+        /// A button on a Claude Code card: its tag holds the card and the action
+        #[unsafe(method(claudeCard:))]
+        fn claude_card(&self, sender: &NSButton) {
+            let tag = sender.tag();
+            with_app(|a| a.claude_card(tag));
+        }
+
+        /// Return in a Claude card's reply box: its tag is the card id
+        #[unsafe(method(claudeReply:))]
+        fn claude_reply(&self, sender: &objc2_app_kit::NSTextField) {
+            let tag = sender.tag();
+            let text = sender.stringValue().to_string();
+            with_app(|a| a.claude_reply(tag, &text));
         }
 
         /// Every Preferences control: its tag is its index in the control table

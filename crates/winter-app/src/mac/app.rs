@@ -10,7 +10,7 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{sel, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAlert, NSApplication, NSControlStateValueOff, NSControlStateValueOn, NSImage, NSMenu, NSMenuItem, NSStatusBar,
+    NSAlert, NSApplication, NSCellImagePosition, NSControlStateValueOff, NSControlStateValueOn, NSImage, NSMenu, NSMenuItem, NSStatusBar,
     NSStatusItem, NSVariableStatusItemLength, NSWindow,
 };
 use objc2_foundation::{NSProcessInfo, NSString, NSTimer};
@@ -22,6 +22,7 @@ use winter_platform::{displays_into, mac::displays::screen_for, DockTracker, Sus
 use winter_play::PlayArt;
 use winter_render::Gpu;
 
+use super::claude::Claude;
 use super::delegate::Delegate;
 use super::host::SystemHost;
 use super::overlay::{MouseKind, Overlay};
@@ -46,6 +47,8 @@ pub enum MenuAction {
     ClearSnow,
     Preferences,
     Quit,
+    /// Jump to the n-th Claude Code session in the menu
+    ClaudeSession(usize),
     None,
 }
 
@@ -58,6 +61,7 @@ impl MenuAction {
             MenuAction::Companion(i) => 300 + i as isize,
             MenuAction::Trail(i) => 400 + i as isize,
             MenuAction::Lights(i) => 500 + i as isize,
+            MenuAction::ClaudeSession(i) => 600 + i.min(99) as isize,
             MenuAction::ToggleBells => 2,
             MenuAction::ToggleMute => 3,
             MenuAction::FlySanta => 4,
@@ -87,6 +91,7 @@ impl MenuAction {
             300..=399 => MenuAction::Companion(i),
             400..=499 => MenuAction::Trail(i),
             500..=599 => MenuAction::Lights(i),
+            600..=699 => MenuAction::ClaudeSession(i),
             _ => MenuAction::None,
         }
     }
@@ -135,6 +140,12 @@ pub struct App {
     last_play_now: f64,
     started: Instant,
     trimmed_heap: bool,
+    /// Claude Code session status
+    pub claude: Claude,
+    /// Number shown beside the menu-bar icon (sessions waiting for the user)
+    shown_attention: usize,
+    /// Session ids in the order the menu listed them when it last opened
+    menu_sessions: Vec<String>,
 }
 
 /// `~/Library/Application Support/WinterIsComing/settings.v3.json`
@@ -175,6 +186,7 @@ impl App {
             }
         };
         let displays_generation = host.events.displays_generation();
+        let claude = Claude::new(mtm, delegate.clone());
         App {
             mtm,
             delegate,
@@ -200,12 +212,18 @@ impl App {
             last_play_now: 0.0,
             started: Instant::now(),
             trimmed_heap: false,
+            claude,
+            shown_attention: 0,
+            menu_sessions: Vec::new(),
         }
     }
 
     /// Second half of launch, once the state is installed (timers and handlers call back into it)
     pub fn after_launch(&mut self) {
         self.sync_screens();
+        if self.launch.smoke.is_none() {
+            self.claude.start_if_connected();
+        }
         self.apply();
         self.setup_menu();
         self.suspended = self.system_suspended();
@@ -241,6 +259,7 @@ impl App {
             t.invalidate();
         }
         self.audio.stop();
+        self.claude.shutdown();
         self.save();
         for o in self.overlays.drain(..) {
             o.close();
@@ -294,6 +313,7 @@ impl App {
         }
         self.model.refresh_environment(&mut self.host);
         self.check_auto_pause();
+        self.claude.apply_settings(&s);
         self.refresh_preferences();
     }
 
@@ -313,6 +333,7 @@ impl App {
             if !running {
                 // Nothing is drawn: give back drawables and buffers
                 o.renderer.release();
+                o.strip.release();
             }
         }
         if !running {
@@ -338,6 +359,10 @@ impl App {
 
     fn periodic(&mut self) {
         self.check_auto_pause();
+        // Messages that arrived while the app was busy, and sessions that went quiet long ago
+        self.claude_drain();
+        self.claude.prune();
+        self.update_status_title();
         self.refresh_suspended();
         // A display change that arrived while the app was busy
         if self.host.events.displays_generation() != self.displays_generation {
@@ -432,13 +457,30 @@ impl App {
             self.model.step_play(dt);
         }
 
+        let status = self.claude.glow(self.model.time());
+        let alert_age = self.claude.alert_age();
+        let pet = self.claude.pet(self.model.time(), self.settings.claude_snowman);
         let Some(o) = self.overlays.iter_mut().find(|o| o.id == id) else { return };
         let model = &mut self.model;
         let light = model.light_background();
         // Only the drawing counts as render time (the model step is measured on its own)
         let t0 = Instant::now();
         let mut f = o.renderer.begin(&mut self.gpu);
-        let festive_art = *self.festive_art.get_or_insert_with(|| FestiveArt::register(&mut f));
+        let festive_art = *self.festive_art.get_or_insert_with(|| {
+            let mut art = FestiveArt::register(&mut f);
+            // The Claude pet: the Clawd art built into this app (Contents/Resources/clawd), else an
+            // installed Clawd on Desk
+            let bundled = std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent()?.parent().map(|c| c.join("Resources/clawd")));
+            let pet = bundled
+                .and_then(|dir| winter_festive::pet::load(&dir))
+                .or_else(|| winter_festive::pet::load(std::path::Path::new(winter_festive::pet::CLAWD_SVG_DIR)));
+            if let Some(pet) = pet {
+                art.register_pet(&mut f, &pet);
+            }
+            art
+        });
         let play_art = self.play_art.get_or_insert_with(|| PlayArt::register(&mut f));
         if let Some(d) = model.display(id) {
             f.flakes(d.flakes.flakes(), light);
@@ -453,8 +495,11 @@ impl App {
             settings: model.settings(),
             surfaces: &model.surfaces,
             wind: &model.wind,
+            status,
+            alert_age,
+            pet,
         };
-        festive_art.draw(&mut f, &model.festive, &view);
+        festive_art.draw_scene(&mut f, &model.festive, &view);
         let cursor = (model.cursor.x, model.cursor.y);
         let mut wants_mouse = false;
         if let Some(d) = model.display_mut(id) {
@@ -463,6 +508,22 @@ impl App {
             }
             wants_mouse = d.play.wants_mouse(cursor);
         }
+        f.finish();
+        // The lights, sharp, in their own band
+        let view = DisplayView {
+            display_id: id,
+            display: o.rect,
+            top_inset: o.top_inset,
+            time: model.time(),
+            settings: model.settings(),
+            surfaces: &model.surfaces,
+            wind: &model.wind,
+            status,
+            alert_age,
+            pet,
+        };
+        let mut f = o.strip.begin(&mut self.gpu);
+        festive_art.draw_lights(&mut f, &view);
         f.finish();
         // Play Mode: catch clicks only over a snowball
         o.set_capture(wants_mouse);
@@ -577,6 +638,27 @@ impl App {
         menu.addItem(&self.item("Play Mode (Snowballs)", MenuAction::TogglePlay, "", self.model.play_mode()));
         menu.addItem(&self.item("Clear Snow", MenuAction::ClearSnow, "c", false));
         menu.addItem(&sep());
+        self.menu_sessions.clear();
+        if self.claude.listening() {
+            let header = self.item("Claude Sessions", MenuAction::None, "", false);
+            unsafe { header.setAction(None) };
+            header.setEnabled(false);
+            menu.addItem(&header);
+            let list = self.claude.sessions.list();
+            if list.is_empty() {
+                let none = self.item("No active sessions", MenuAction::None, "", false);
+                unsafe { none.setAction(None) };
+                none.setEnabled(false);
+                menu.addItem(&none);
+            }
+            for (i, sess) in list.iter().enumerate().take(100) {
+                let it = self.item(&winter_claude::present::menu_line(sess), MenuAction::ClaudeSession(i), "", false);
+                it.setIndentationLevel(1);
+                menu.addItem(&it);
+            }
+            self.menu_sessions = list.iter().take(100).map(|s| s.id.clone()).collect();
+            menu.addItem(&sep());
+        }
         menu.addItem(&self.item("Preferences…", MenuAction::Preferences, ",", false));
         menu.addItem(&self.item("Quit WinterIsComing", MenuAction::Quit, "q", false));
     }
@@ -623,6 +705,12 @@ impl App {
                 NSApplication::sharedApplication(self.mtm).terminate(None);
                 return;
             }
+            MenuAction::ClaudeSession(i) => {
+                if let Some(id) = self.menu_sessions.get(i) {
+                    self.claude.jump(id);
+                }
+                return;
+            }
             MenuAction::None => return,
         }
         self.set_settings(s);
@@ -647,7 +735,7 @@ impl App {
 
     pub fn refresh_preferences(&mut self) {
         if let Some(p) = &self.prefs {
-            p.refresh(&self.settings, self.launch_at_login(), DockTracker::has_access());
+            p.refresh(&self.settings, self.launch_at_login(), DockTracker::has_access(), self.claude.connected(), &self.claude.status_line());
         }
     }
 
@@ -668,11 +756,68 @@ impl App {
                 self.refresh_preferences();
             }
             super::prefs::Change::DockAccess => DockTracker::request_access(),
+            super::prefs::Change::ClaudeConnect => {
+                let r = if self.claude.connected() { self.claude.disconnect() } else { self.claude.connect() };
+                self.refresh_preferences();
+                self.update_status_title();
+                if let Err(msg) = r {
+                    let alert = NSAlert::new(self.mtm);
+                    alert.setMessageText(&NSString::from_str("Could not change the Claude Code connection"));
+                    alert.setInformativeText(&NSString::from_str(&format!(
+                        "{msg}\n\nNothing in ~/.claude/settings.json was changed. Fix the file, or add the hooks by hand, then try again."
+                    )));
+                    return Some(alert);
+                }
+            }
             super::prefs::Change::FlySanta => self.fly_santa_now(),
             super::prefs::Change::ShowEvent => self.show_event_now(),
             super::prefs::Change::None => {}
         }
         None
+    }
+
+    // MARK: Claude Code status
+
+    /// Handle the server's waiting messages (runs on the main queue after each message)
+    pub fn claude_drain(&mut self) {
+        let s = self.settings.clone();
+        if self.claude.drain(&s) {
+            self.update_status_title();
+            if let Some(p) = &self.prefs {
+                if p.window.isVisible() {
+                    self.refresh_preferences();
+                }
+            }
+        }
+    }
+
+    pub fn claude_card(&mut self, tag: isize) {
+        self.claude.card_action(tag);
+        self.update_status_title();
+    }
+
+    pub fn claude_reply(&mut self, tag: isize, text: &str) {
+        self.claude.reply(tag as u64, text);
+        self.update_status_title();
+    }
+
+    pub fn claude_hot_key(&mut self, key: u32) {
+        self.claude.hot_key(key);
+        self.update_status_title();
+    }
+
+    /// The number of sessions that wait for the user, beside the menu-bar icon
+    fn update_status_title(&mut self) {
+        let n = self.claude.attention();
+        if n == self.shown_attention {
+            return;
+        }
+        self.shown_attention = n;
+        let Some(item) = &self.status_item else { return };
+        let Some(button) = item.button(self.mtm) else { return };
+        let title = if n == 0 { String::new() } else { format!(" {n}") };
+        button.setTitle(&NSString::from_str(&title));
+        button.setImagePosition(if n == 0 { NSCellImagePosition::ImageOnly } else { NSCellImagePosition::ImageLeft });
     }
 
     // MARK: Launch at login

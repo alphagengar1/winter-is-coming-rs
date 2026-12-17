@@ -69,6 +69,8 @@ pub struct AppSettings {
     pub max_height: f64,
     pub melting: bool,
     pub snow_in_front: bool,
+    /// Snow lands and piles on top of app windows (off: it falls past them to the ground)
+    pub window_snow: bool,
     /// How strongly the cursor stirs falling snow: 0 off, 1 normal, 2 strong
     pub cursor_stir: f64,
 
@@ -107,6 +109,17 @@ pub struct AppSettings {
     pub pause_on_battery: bool,
     pub pause_on_low_power: bool,
     pub respect_reduce_motion: bool,
+
+    // Claude Code session status
+    /// Show cards for permission requests and finished sessions
+    pub claude_cards: bool,
+    /// A short system sound when a request arrives or a session is done (Mute All Sound mutes it)
+    pub claude_sounds: bool,
+    /// Control-Shift-Y / Control-Shift-N answer the newest permission card
+    pub claude_hotkeys: bool,
+    /// The Claude pet in the bottom-right corner that shows what Claude is doing (the name is kept
+    /// from the snowman it replaced, so saved settings still load)
+    pub claude_snowman: bool,
 }
 
 impl Default for AppSettings {
@@ -146,6 +159,11 @@ impl Default for AppSettings {
             pause_on_battery: false,
             pause_on_low_power: false,
             respect_reduce_motion: true,
+            claude_cards: true,
+            claude_sounds: true,
+            claude_hotkeys: true,
+            claude_snowman: true,
+            window_snow: true,
         }
     }
 }

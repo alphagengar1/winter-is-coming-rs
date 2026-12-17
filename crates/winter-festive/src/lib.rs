@@ -11,8 +11,9 @@
 pub mod art;
 pub mod controller;
 pub mod draw;
+pub mod pet;
 pub mod raster;
 pub mod xform;
 
 pub use controller::{companion_offset, CursorState, Festive, FestiveAudio, World, BASE_SCALE, BELL_VARIANTS, FLYOVER_SIZE};
-pub use draw::{DisplayView, FestiveArt};
+pub use draw::{DisplayView, FestiveArt, PetMood, StatusBulb, StatusGlow, DONE_BLINK, PET_NEWS, STATUS_STRAND};

@@ -161,6 +161,9 @@ pub struct SurfaceManager {
     rect_scratch: Vec<Rect>,
     settling: bool,
     seed: u64,
+    /// Until this time, windows that move only sideways are part of a desktop (Space) slide: their
+    /// snow rides along with no shaking, sliding or shedding
+    space_slide_until: f64,
 }
 
 impl SurfaceManager {
@@ -198,6 +201,7 @@ impl SurfaceManager {
             last_infos: Vec::new(),
             rect_scratch: Vec::new(),
             settling: false,
+            space_slide_until: f64::NEG_INFINITY,
             seed,
         };
         m.set_displays(displays);
@@ -413,6 +417,13 @@ impl SurfaceManager {
         let mut scratch = std::mem::take(&mut self.scratch);
         scratch.clear();
 
+        // A desktop slide moves every window sideways by the same amount at once. That is not a jerk
+        // of one window: snow must ride along, not fly off.
+        if self.is_space_slide(infos) {
+            self.space_slide_until = time + 0.5;
+        }
+        let space_slide = time < self.space_slide_until;
+
         for info in infos {
             if !self.seen.insert(info.id) {
                 continue;
@@ -449,7 +460,12 @@ impl SurfaceManager {
                     } else {
                         let dx = r.min_x - old.min_x;
                         let dy = r.max_y() - old.max_y();
-                        let result = s.kin.update(dx, dy, dt);
+                        let result = if space_slide && dy == 0.0 {
+                            s.kin.reset();
+                            Default::default()
+                        } else {
+                            s.kin.update(dx, dy, dt)
+                        };
                         if dx != 0.0 || dy != 0.0 {
                             s.field.move_to(r.min_x, r.max_y());
                             changed = true;
@@ -533,6 +549,36 @@ impl SurfaceManager {
             self.recompute_occlusion();
             self.layout_version += 1;
         }
+    }
+
+    /// Every window still on screen moved sideways by the same amount (at least two of them), or
+    /// one did while new windows slid in from beyond the screen edge: a desktop slide
+    fn is_space_slide(&self, infos: &[WindowInfo]) -> bool {
+        let mut shift: Option<f64> = None;
+        let mut matched = 0;
+        let mut arrived = false;
+        for info in infos {
+            let Some(&k) = self.by_id.get(&info.id) else {
+                arrived = true;
+                continue;
+            };
+            let Some(s) = self.slab[k].as_ref() else { continue };
+            if s.state != SurfaceState::Present {
+                arrived = true;
+                continue;
+            }
+            let dx = info.rect.min_x - s.rect.min_x;
+            if info.rect.max_y() != s.rect.max_y() || (info.rect.width - s.rect.width).abs() > 0.5 || dx == 0.0 {
+                return false;
+            }
+            match shift {
+                None => shift = Some(dx),
+                Some(d) if (d - dx).abs() <= 1.0 => {}
+                Some(_) => return false,
+            }
+            matched += 1;
+        }
+        matched >= 2 || (matched == 1 && arrived)
     }
 
     /// Forget hidden windows that no longer exist (closed while on another Space)

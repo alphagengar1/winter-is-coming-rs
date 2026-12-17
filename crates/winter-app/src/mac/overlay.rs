@@ -19,6 +19,11 @@ use super::with_app;
 /// `NSFloatingWindowLevel`: above normal windows, below the Dock and the menu bar
 const FLOATING_LEVEL: isize = 3;
 
+/// The overlay's window level; WINTER_OVERLAY_LEVEL overrides it, for trying levels out
+pub fn overlay_level() -> isize {
+    std::env::var("WINTER_OVERLAY_LEVEL").ok().and_then(|v| v.parse().ok()).unwrap_or(FLOATING_LEVEL)
+}
+
 define_class!(
     /// Stops macOS from pushing the window below the menu bar
     #[unsafe(super(NSPanel))]
@@ -106,12 +111,31 @@ pub struct Overlay {
     link: Retained<CADisplayLink>,
     _target: Retained<FrameTarget>,
     pub renderer: DisplayRenderer,
+    /// The band under the menu bar, drawn at the display's full (Retina) scale for the lights. The
+    /// rest of the scene is soft snow and is drawn at 1x to save memory; fine art like the bulbs
+    /// looks blurry at 1x. A sublayer of the main layer, about 3 MB of drawables.
+    pub strip: DisplayRenderer,
     /// Menu bar height on this display
     pub top_inset: f64,
     fps: i64,
     /// The window currently takes clicks (Play Mode, cursor over a snowball)
     pub capture: bool,
     pub ordered_in: bool,
+}
+
+/// Height below the menu bar that the lights (bulbs, sag and glow) can reach
+const STRIP_BELOW_MENU: f64 = 72.0;
+
+/// The lights band of a display, in global points
+pub fn strip_rect(display: Rect, top_inset: f64) -> Rect {
+    let h = (top_inset.max(2.0) + STRIP_BELOW_MENU).min(display.height);
+    Rect::new(display.min_x, display.max_y() - h, display.width, h)
+}
+
+/// Put the strip's layer at the top of the main layer (layer coordinates start bottom-left)
+fn place_strip(strip: &DisplayRenderer, display: Rect, top_inset: f64) {
+    let r = strip_rect(display, top_inset);
+    strip.layer().setFrame(NSRect::new(NSPoint::new(0.0, display.height - r.height), NSSize::new(r.width, r.height)));
 }
 
 fn ns_rect(r: Rect) -> NSRect {
@@ -138,7 +162,7 @@ impl Overlay {
         window.setBackgroundColor(Some(&NSColor::clearColor()));
         window.setHasShadow(false);
         window.setIgnoresMouseEvents(true); // clicks pass straight through
-        window.setLevel(FLOATING_LEVEL);
+        window.setLevel(overlay_level());
         window.setCollectionBehavior(
             NSWindowCollectionBehavior::CanJoinAllSpaces
                 | NSWindowCollectionBehavior::Stationary
@@ -152,6 +176,10 @@ impl Overlay {
         };
         let renderer = DisplayRenderer::new(gpu, rect, scale);
         renderer.attach(&view);
+        let inset = top_inset(screen);
+        let strip = DisplayRenderer::new(gpu, strip_rect(rect, inset), screen.backingScaleFactor());
+        renderer.layer().addSublayer(strip.layer());
+        place_strip(&strip, rect, inset);
         window.setContentView(Some(&view));
         window.setFrame_display(frame, true);
 
@@ -170,7 +198,8 @@ impl Overlay {
             link,
             _target: target,
             renderer,
-            top_inset: top_inset(screen),
+            strip,
+            top_inset: inset,
             fps: 0,
             capture: false,
             ordered_in: false,
@@ -185,6 +214,8 @@ impl Overlay {
         self.window.setFrame_display(ns_rect(rect), true);
         self.renderer.set_view(rect, scale);
         self.top_inset = top_inset(screen);
+        self.strip.set_view(strip_rect(rect, self.top_inset), screen.backingScaleFactor());
+        place_strip(&self.strip, rect, self.top_inset);
     }
 
     pub fn set_fps(&mut self, fps: i64) {

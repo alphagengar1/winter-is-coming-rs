@@ -50,16 +50,31 @@ pub fn light_appearance(mtm: MainThreadMarker) -> bool {
 
 impl Host for SystemHost {
     fn windows(&mut self, out: &mut Vec<WindowInfo>) {
-        if NSEvent::pressedMouseButtons() != 0 {
-            // A window may be moving: read it now, so piles and lights stay on its edge. Waiting on
-            // the window server costs a few ms per frame, only while a button is held.
+        if NSEvent::pressedMouseButtons() != 0 || slid_within(0.5) {
+            // A window may be moving, or a desktop slide is under way or just ended: read it now, so
+            // piles and lights stay on their windows and the old desktop's snow is not drawn on the
+            // new one for a frame. Waiting on the window server costs a few ms per frame, only then.
             self.reader.read_now(out);
         } else {
             self.reader.latest(out);
         }
+        // Late in a desktop slide the old desktop is mostly off screen, and at the end macOS snaps
+        // the overlay back before the app can redraw it, which flashed the old desktop's snow on
+        // the new one. So from then until just after the slide no windows are reported: their
+        // snow is kept out of sight (as for any window on another desktop) and comes back with it.
+        let far = LAST_FAR_SLIDE_MS.load(std::sync::atomic::Ordering::Relaxed);
+        if far != 0 && now_ms().saturating_sub(far) < 250 {
+            out.clear();
+        }
     }
 
     fn classify(&mut self, id: i64, elapsed: f64) -> VanishDecision {
+        // Windows that leave during or right after a desktop slide went to the other desktop: keep
+        // their snow out of sight at once, instead of drawing it on the new desktop while waiting
+        // for macOS to report the change
+        if slid_within(1.0) && self.source.still_exists(id) {
+            return VanishDecision::Keep;
+        }
         self.source.classify(id, elapsed)
     }
 
@@ -190,6 +205,8 @@ fn read_windows(list: &mut WindowList, my_pid: i32) {
     let opts = CGWindowListOption::OptionOnScreenOnly | CGWindowListOption::ExcludeDesktopElements;
     if let Some(info) = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) {
         let h = CGDisplayBounds(CGMainDisplayID()).size.height;
+        let mut raws: Vec<RawWindow> = Vec::with_capacity(info.count() as usize);
+        let mut overlays: Vec<RawWindow> = Vec::new();
         for i in 0..info.count() {
             let d = unsafe { info.value_at_index(i) };
             if d.is_null() {
@@ -198,11 +215,72 @@ fn read_windows(list: &mut WindowList, my_pid: i32) {
             let d: &CFType = unsafe { &*d.cast() };
             let Some(d) = d.downcast_ref::<CFDictionary>() else { continue };
             if let Some(raw) = unsafe { read_raw(d) } {
-                list.push_raw(&raw, my_pid, h);
+                if raw.pid == my_pid {
+                    if raw.layer as isize == super::overlay::overlay_level() {
+                        overlays.push(raw);
+                    }
+                } else if raw.layer == 0 {
+                    raws.push(raw);
+                }
             }
+        }
+        // During a desktop slide macOS slides our snow overlay along with the desktop, although it
+        // is on every desktop, and reports the windows moving too. Snow that followed the reported
+        // windows would then move twice as fast. So windows are measured from where the overlay is
+        // now: in the overlay's own frame they stay still and its slide carries their snow.
+        let shifts: Vec<(CGRect, f64)> = overlays.iter().filter_map(overlay_shift).collect();
+        if shifts.iter().any(|(_, dx)| dx.abs() > 0.5) {
+            LAST_SLIDE_MS.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
+        }
+        if shifts.iter().any(|(r, dx)| dx.abs() > r.size.width / 2.0) {
+            LAST_FAR_SLIDE_MS.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
+        }
+        for raw in &mut raws {
+            let (cx, cy) = (raw.x + raw.width / 2.0, raw.y + raw.height / 2.0);
+            if let Some((_, dx)) = shifts.iter().find(|(r, _)| {
+                cy >= r.origin.y && cy <= r.origin.y + r.size.height
+                    && cx >= r.origin.x - r.size.width && cx <= r.origin.x + 2.0 * r.size.width
+            }) {
+                raw.x -= dx;
+            }
+            list.push_raw(raw, my_pid, h);
         }
     }
     list.commit();
+}
+
+/// When a desktop slide was last seen (ms since the Unix epoch), from any window read
+static LAST_SLIDE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// When the overlay was last seen more than half a screen away (the old desktop mostly gone)
+static LAST_FAR_SLIDE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// A desktop slide is under way or ended within `secs`
+fn slid_within(secs: f64) -> bool {
+    let last = LAST_SLIDE_MS.load(std::sync::atomic::Ordering::Relaxed);
+    last != 0 && (now_ms().saturating_sub(last) as f64) < secs * 1000.0
+}
+
+/// How far an overlay window has slid from the display it covers: (its display's frame, slide in x).
+/// None for windows of ours that are not a full-display overlay.
+fn overlay_shift(o: &RawWindow) -> Option<(CGRect, f64)> {
+    let mut ids = [0u32; 16];
+    let mut n = 0u32;
+    if unsafe { objc2_core_graphics::CGGetActiveDisplayList(16, ids.as_mut_ptr(), &mut n) } != objc2_core_graphics::CGError::Success {
+        return None;
+    }
+    // The nearest display of the same size and height on screen (side-by-side displays can match)
+    ids[..n as usize]
+        .iter()
+        .map(|&id| CGDisplayBounds(id))
+        .filter(|d| (d.size.width - o.width).abs() < 1.0 && (d.size.height - o.height).abs() < 1.0 && (d.origin.y - o.y).abs() < 1.0)
+        .map(|d| (d, o.x - d.origin.x))
+        .filter(|(d, dx)| dx.abs() < 4.0 * d.size.width)
+        .min_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
 }
 
 #[inline]
@@ -218,9 +296,7 @@ unsafe fn number<'a>(dict: &'a CFDictionary, key: &CFString) -> Option<&'a CFNum
 
 unsafe fn read_raw(d: &CFDictionary) -> Option<RawWindow> {
     let layer = number(d, kCGWindowLayer)?.as_i32()?;
-    if layer != 0 {
-        return None;
-    }
+    // Other apps' windows at layer 0, and ours at any layer (the overlay)
     let pid = number(d, kCGWindowOwnerPID)?.as_i32()?;
     let id = number(d, kCGWindowNumber)?.as_i64()?;
     let bounds = get(d, kCGWindowBounds)?.downcast_ref::<CFDictionary>()?;

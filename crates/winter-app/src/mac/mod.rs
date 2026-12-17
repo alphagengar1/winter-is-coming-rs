@@ -3,8 +3,11 @@
 //! and the per-frame half of `SnowScene.swift`.
 
 mod app;
+mod cardlook;
+mod claude;
 mod delegate;
 mod host;
+mod hotkeys;
 mod overlay;
 mod prefs;
 
@@ -60,6 +63,11 @@ pub fn main(args: Vec<String>) -> i32 {
         audio.audition();
         println!("audition finished");
         return 0;
+    }
+    if let Some(prefix) = value(&args, "--cards-snapshot") {
+        // Look check: renders sample Claude cards to PNG files, touching no stored settings
+        let _app = NSApplication::sharedApplication(mtm);
+        return claude::snapshot_cards(mtm, prefix);
     }
     if let Some(prefix) = value(&args, "--preferences-snapshot") {
         // Layout check: renders each Preferences tab with default settings, touching no stored settings

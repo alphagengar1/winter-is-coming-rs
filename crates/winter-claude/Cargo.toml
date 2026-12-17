@@ -1,0 +1,11 @@
+[package]
+name = "winter-claude"
+version = "0.1.0"
+description = "Claude Code session status for WinterIsComing: hook payloads, session state, settings.json merge, local server. No platform code."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }

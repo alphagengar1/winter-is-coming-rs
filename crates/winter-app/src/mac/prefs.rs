@@ -38,6 +38,8 @@ enum Kind {
     DockStatus(Retained<NSTextField>),
     FlySanta,
     ShowEvent,
+    ClaudeConnect(Retained<NSButton>),
+    ClaudeStatus(Retained<NSTextField>),
 }
 
 /// What a control change asks the app to do
@@ -45,6 +47,8 @@ pub enum Change {
     Settings(AppSettings),
     LaunchAtLogin(bool),
     DockAccess,
+    /// Connect to Claude Code, or disconnect when connected
+    ClaudeConnect,
     FlySanta,
     ShowEvent,
     None,
@@ -216,6 +220,7 @@ impl Preferences {
             b.slider("Maximum height:", num!(max_height), 0.25, 1.0, "Thin", "Deep"),
             b.toggle("Gradual melting", flag!(melting)),
             b.toggle("Some snow falls in front of windows", flag!(snow_in_front)),
+            b.toggle("Snow piles up on windows", flag!(window_snow)),
             b.popup("Cursor stirs snow:", &CURSOR_LABELS, choice!(cursor_stir, CURSOR_CHOICES)),
         ];
         tabs.addTabViewItem(&b.tab("Snow", snow));
@@ -269,6 +274,25 @@ impl Preferences {
             b.note("Snow also pauses while displays sleep or the screen is locked, and thins out by itself if frames get expensive."),
         ];
         tabs.addTabViewItem(&b.tab("Performance", perf));
+
+        // Claude Code
+        let claude_status = NSTextField::wrappingLabelWithString(&s(""), mtm);
+        claude_status.setPreferredMaxLayoutWidth(330.0);
+        b.controls.push(Kind::ClaudeStatus(claude_status.clone()));
+        let claude_button = b.button("Connect Claude Code", Kind::FlySanta);
+        let last = b.controls.len() - 1;
+        b.controls[last] = Kind::ClaudeConnect(claude_button.clone());
+        let claude = vec![
+            vec![b.empty(), claude_status.into_super().into_super()],
+            vec![b.empty(), claude_button.into_super().into_super()],
+            b.note("Connect adds WinterIsComing's hooks to ~/.claude/settings.json (a backup is kept next to it). Disconnect takes them out again. Other hooks stay as they are."),
+            b.toggle("Show cards for permission requests and finished sessions", flag!(claude_cards)),
+            b.toggle("Play a sound when Claude needs you or is done", flag!(claude_sounds)),
+            b.toggle("Control-Shift-Y allows and Control-Shift-N denies the newest request", flag!(claude_hotkeys)),
+            b.toggle("Show the Claude pet (Clawd) in a Santa cap", flag!(claude_snowman)),
+            b.note("The lights under the menu bar glow amber while a session waits for you and blink when one is done, also when Christmas lights are off. Open brings forward the Ghostty terminal or the Claude app."),
+        ];
+        tabs.addTabViewItem(&b.tab("Claude", claude));
 
         // General
         let login = unsafe { NSButton::checkboxWithTitle_target_action(&s("Launch at login"), None, None, mtm) };
@@ -341,7 +365,7 @@ impl Preferences {
     }
 
     /// Re-read every control from the settings (after a theme, a menu change or "Restore Defaults")
-    pub fn refresh(&self, s: &AppSettings, launch_at_login: bool, dock_access: bool) {
+    pub fn refresh(&self, s: &AppSettings, launch_at_login: bool, dock_access: bool, claude_connected: bool, claude_status: &str) {
         for k in &self.controls {
             match k {
                 Kind::Slider(c, get, _) => c.setDoubleValue(get(s)),
@@ -356,6 +380,12 @@ impl Preferences {
                     "Snow on the Dock: needs Accessibility access"
                 })),
                 Kind::DockButton(b) => b.setHidden(dock_access),
+                Kind::ClaudeConnect(b) => b.setTitle(&NSString::from_str(if claude_connected {
+                    "Disconnect Claude Code"
+                } else {
+                    "Connect Claude Code"
+                })),
+                Kind::ClaudeStatus(l) => l.setStringValue(&NSString::from_str(claude_status)),
                 _ => {}
             }
         }
@@ -387,7 +417,8 @@ impl Preferences {
             Kind::DockButton(_) => return Change::DockAccess,
             Kind::FlySanta => return Change::FlySanta,
             Kind::ShowEvent => return Change::ShowEvent,
-            Kind::DockStatus(_) => return Change::None,
+            Kind::DockStatus(_) | Kind::ClaudeStatus(_) => return Change::None,
+            Kind::ClaudeConnect(_) => return Change::ClaudeConnect,
         }
         Change::Settings(s)
     }
@@ -397,7 +428,7 @@ impl Preferences {
 pub fn snapshot_tabs(mtm: MainThreadMarker, prefix: &str) -> i32 {
     let delegate = Delegate::new(mtm, Default::default());
     let p = Preferences::new(mtm, &delegate);
-    p.refresh(&AppSettings::default(), false, false);
+    p.refresh(&AppSettings::default(), false, false, false, "Not connected.");
     let Some(root) = p.window.contentView() else { return 1 };
     unsafe { p.window.setAppearance(NSAppearance::appearanceNamed(NSAppearanceNameAqua).as_deref()) };
     let subviews = root.subviews();
