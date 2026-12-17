@@ -220,6 +220,7 @@ impl Preferences {
             b.slider("Maximum height:", num!(max_height), 0.25, 1.0, "Thin", "Deep"),
             b.toggle("Gradual melting", flag!(melting)),
             b.toggle("Some snow falls in front of windows", flag!(snow_in_front)),
+            b.toggle("Snow piles up on windows", flag!(window_snow)),
             b.popup("Cursor stirs snow:", &CURSOR_LABELS, choice!(cursor_stir, CURSOR_CHOICES)),
         ];
         tabs.addTabViewItem(&b.tab("Snow", snow));

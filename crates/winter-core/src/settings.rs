@@ -69,6 +69,8 @@ pub struct AppSettings {
     pub max_height: f64,
     pub melting: bool,
     pub snow_in_front: bool,
+    /// Snow lands and piles on top of app windows (off: it falls past them to the ground)
+    pub window_snow: bool,
     /// How strongly the cursor stirs falling snow: 0 off, 1 normal, 2 strong
     pub cursor_stir: f64,
 
@@ -161,6 +163,7 @@ impl Default for AppSettings {
             claude_sounds: true,
             claude_hotkeys: true,
             claude_snowman: true,
+            window_snow: true,
         }
     }
 }

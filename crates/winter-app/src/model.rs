@@ -526,6 +526,10 @@ impl SnowModel {
         let mut buf = std::mem::take(&mut self.window_buf);
         buf.clear();
         host.windows(&mut buf);
+        if !self.settings.window_snow {
+            // Snow on windows is off: report none, so snow falls past them and old piles slide off
+            buf.clear();
+        }
         self.surfaces.update(&buf, dt, self.time, &mut self.powder, |id, elapsed| host.classify(id, elapsed));
         self.window_buf = buf;
         if self.surfaces.layout_version() != layout || self.surfaces.limbo_count() > 0 {
