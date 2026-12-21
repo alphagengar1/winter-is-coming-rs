@@ -1367,6 +1367,12 @@ impl Corner {
         self.relayout();
     }
 
+    /// The size of the hat the pet wears, in points at pet size 96; `None` with no hat (the smoke
+    /// report prints it, to show the hat followed the season)
+    pub fn hat_size(&self) -> Option<(f64, f64)> {
+        self.hat.map(|h| h.size)
+    }
+
     /// While suspended (display asleep or locked) no frame timer runs; on resume the animation
     /// picks up from the current time
     pub fn set_suspended(&mut self, on: bool) {
@@ -2375,8 +2381,10 @@ fn sample_row(kind: RowKind, title: &str, body: &str) -> Row {
 /// sessions, no stored settings, no limit files. `hat` picks what the pet wears: None for the
 /// Santa cap (as the app starts), `"none"` for no hat, `"tall"` for a made-up test hat of another
 /// size and place (see [`test_hat`]), `"swap"` for the Santa cap again after trying the test hat
-/// and no hat on the pet while it shows (its pictures must match the ones with no `hat`). Each
-/// hat is put on while the pet shows, the way the app swaps hats.
+/// and no hat on the pet while it shows (its pictures must match the ones with no `hat`), or a
+/// season's name as the command line writes it (`"autumn"`, `"new-year"`, ...) for that season's
+/// hat, made the way the app makes it (`season_hat`). Each hat is put on while the pet shows, the
+/// way the app swaps hats.
 pub fn snapshot(mtm: MainThreadMarker, prefix: &str, hat: Option<&str>) -> i32 {
     use winter_claude::tray::RowRequest;
     let hats: Vec<Option<petart::HatImage>> = match hat {
@@ -2384,10 +2392,13 @@ pub fn snapshot(mtm: MainThreadMarker, prefix: &str, hat: Option<&str>) -> i32 {
         Some("none") => vec![None],
         Some("tall") => vec![Some(test_hat())],
         Some("swap") => vec![Some(test_hat()), None, Some(petart::santa_hat())],
-        Some(other) => {
-            eprintln!("--hat takes none, tall or swap, not {other}");
-            return 2;
-        }
+        Some(other) => match super::season_named(other) {
+            Some(season) => vec![season_hat(season)],
+            None => {
+                eprintln!("--hat takes none, tall, swap or a season (winter, autumn, spring, summer, rain, confetti, halloween, valentines, new-year), not {other}");
+                return 2;
+            }
+        },
     };
     let delegate = Delegate::new(mtm, Default::default());
     let mut c = Corner::new(mtm, delegate);
@@ -2588,6 +2599,14 @@ pub fn snapshot(mtm: MainThreadMarker, prefix: &str, hat: Option<&str>) -> i32 {
     }
 }
 
+/// The hat the pet wears in a season, as a picture with its place on the head; `None` with no
+/// season. A hat's `sit` and `dx` are counted in art pixels; the corner takes points.
+pub fn season_hat(season: winter_core::Season) -> Option<petart::HatImage> {
+    let hat = winter_seasons::hat(season)?;
+    let pix = winter_festive::art::PIX;
+    Some(petart::hat_image(&hat.canvas(), hat.size_pt(), hat.sit as f64 * pix, hat.dx as f64 * pix))
+}
+
 /// A made-up hat for checking the layout with a hat that is not the Santa cap: a tall top hat,
 /// 9 x 12 art pixels, plum with a gold band, 2 pixels over the head and moved 1 pixel right
 fn test_hat() -> petart::HatImage {
@@ -2634,6 +2653,45 @@ mod tests {
                 let bits = |r: Rect| [r.x.to_bits(), r.y.to_bits(), r.w.to_bits(), r.h.to_bits()];
                 assert_eq!(bits(a), bits(b), "{cell_pt} {head:?}");
             }
+        }
+    }
+
+    /// The pixels of a hat's picture, read back by drawing it into a fresh bitmap
+    fn hat_pixels(hat: &petart::HatImage) -> (usize, usize, Vec<u8>) {
+        let img = &hat.image;
+        let (w, h) = (CGImage::width(Some(img)), CGImage::height(Some(img)));
+        let mut buf = vec![0u8; w * h * 4];
+        let space = CGColorSpace::new_device_rgb().unwrap();
+        let ctx = unsafe { CGBitmapContextCreate(buf.as_mut_ptr() as *mut c_void, w, h, 8, w * 4, Some(&space), PREMULTIPLIED_LAST) }.unwrap();
+        let ctx = unsafe { CFRetained::from_raw(ctx) };
+        CGContext::draw_image(Some(&ctx), CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(w as f64, h as f64)), Some(img));
+        drop(ctx);
+        (w, h, buf)
+    }
+
+    #[test]
+    fn the_winter_hat_is_the_santa_cap_the_corner_starts_with() {
+        // Coming back to winter from another season must give the picture the app starts with
+        let (old, new) = (petart::santa_hat(), season_hat(winter_core::Season::Winter).unwrap());
+        assert_eq!(HatFit { size: new.size, sit: new.sit, dx: new.dx }, SANTA_FIT);
+        assert_eq!((new.size, new.sit, new.dx), (old.size, old.sit, old.dx));
+        let (a, b) = (hat_pixels(&old), hat_pixels(&new));
+        assert!(a.2.chunks(4).any(|p| p[3] > 0), "the cap has opaque pixels");
+        assert!(a == b, "the winter hat's picture differs from the Santa cap's");
+    }
+
+    #[test]
+    fn every_season_has_a_hat_picture_and_no_season_has_none() {
+        use winter_core::Season;
+        assert!(season_hat(Season::None).is_none());
+        for s in Season::ALL.into_iter().filter(|s| *s != Season::None) {
+            let hat = winter_seasons::hat(s).unwrap();
+            let img = season_hat(s).unwrap();
+            // Points at pet size 96: three to an art pixel
+            let (w, h) = hat.size();
+            assert_eq!(img.size, (w as f64 * 3.0, h as f64 * 3.0), "{s:?}");
+            assert_eq!((img.sit, img.dx), (hat.sit as f64 * 3.0, hat.dx as f64 * 3.0), "{s:?}");
+            assert!(hat_pixels(&img).2.chunks(4).any(|p| p[3] > 0), "{s:?} has opaque pixels");
         }
     }
 
