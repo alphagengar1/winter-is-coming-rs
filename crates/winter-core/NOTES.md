@@ -55,3 +55,5 @@ frame.fireflies(flies.flies(), &look, light_background);   // look from winter_s
 ```
 
 When it stops being night, keep stepping: `set_target(0)` sends the flies away gently. When the season changes away from summer, call `flies.clear()` (all gone at once, target 0) and stop stepping and drawing them. Tests: `tests/fireflies.rs`.
+
+Joined to the app: `SnowModel` in winter-app does exactly this (see its NOTES, Seasons, "Fireflies").

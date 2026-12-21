@@ -66,6 +66,18 @@ run. A season is a part switched on around him, one at a time, or none. The seas
 Preferences window, the calendar and a settings file all switch season the same way. Winter is the
 app as it always was: same menu, same behaviour, plus the Season submenu.
 
+### Fireflies
+
+Summer drops nothing; after dark fireflies come out. Each `DisplayState` holds one
+`FireflySystem` (48, seeded from the model seed and the display id), made once. `SnowModel::step`
+touches it only when the season's spec has `fireflies`: the target is `target_for(summer amount,
+width, height)` at night and 0 by day (they leave gently). Leaving summer clears them at once.
+Winter never steps them. `set_night`/`night` hold day or night; the app sets it from the clock
+(`FireflySystem::dark_hour`, 8 PM to 5 AM) at launch and every 5 seconds. `--smoke N --season
+summer --night` forces night for that run, and the smoke report prints how many are out.
+`scene::draw_fireflies` draws them after what falls, with the `FireflyLook` the app makes the first
+time summer shows. The snapshot's summer scenes are pictured at night (`docs/seasons/summer.png`).
+
 ### The menu
 
 `fill_menu` builds the ❄︎ menu from `season_items(season)`, which says what a season has besides
