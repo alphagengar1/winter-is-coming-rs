@@ -5,7 +5,7 @@
 
 mod model;
 mod icon;
-mod png;
+mod snapshot;
 
 #[cfg(target_os = "macos")]
 mod mac;

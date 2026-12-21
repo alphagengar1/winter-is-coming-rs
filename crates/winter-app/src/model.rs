@@ -355,7 +355,10 @@ impl SnowModel {
             return;
         }
         self.stats.frames += 1;
-        self.governor.report((spent + self.pending_sync_ns) as f64 / 1e6, steps as f64 * Self::STEP_DT, self.constrained);
+        // A scripted run (snapshot tool, pinned tests) reports no cost, so how fast this machine
+        // happens to be can never change how many flakes spawn
+        let cost_ms = if self.manual_clock { 0.0 } else { (spent + self.pending_sync_ns) as f64 / 1e6 };
+        self.governor.report(cost_ms, steps as f64 * Self::STEP_DT, self.constrained);
         self.pending_sync_ns = 0;
     }
 
@@ -640,6 +643,86 @@ mod tests {
         assert_eq!(m.surfaces.window_count(), 2);
         assert!(m.surfaces.dock().is_some());
         assert!(m.stats.polls > 0 && m.surfaces.skipped_updates() > 0);
+    }
+
+    /// FNV-1a, 64 bit, fed whole numbers
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    struct Fnv(u64);
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    impl Fnv {
+        fn new() -> Self {
+            Fnv(0xcbf2_9ce4_8422_2325)
+        }
+        fn u64(&mut self, v: u64) {
+            for b in v.to_le_bytes() {
+                self.0 = (self.0 ^ b as u64).wrapping_mul(0x0000_0100_0000_01b3);
+            }
+        }
+        fn f64(&mut self, v: f64) {
+            self.u64(v.to_bits());
+        }
+    }
+
+    /// One minute of snow from a fixed seed on the still desktop, then every number that decides
+    /// what is drawn, hashed: each flake, each powder grain and every pile's heights.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    fn pinned_state(preset: SnowPreset) -> u64 {
+        let mut h = host();
+        let mut m = SnowModel::new(&display(), &mut h, preset, 7, 10.0);
+        m.manual_clock = true;
+        m.apply(&AppSettings { weather: preset, ..AppSettings::default() });
+        for _ in 0..3600 {
+            m.advance(SnowModel::STEP_DT, &mut h, None);
+        }
+        let mut f = Fnv::new();
+        for d in &m.displays {
+            f.u64(d.flakes.count() as u64);
+            for k in d.flakes.flakes() {
+                for v in [k.x, k.y, k.vx, k.vy, k.size, k.alpha, k.rot] {
+                    f.f64(v);
+                }
+                for v in [k.kind, k.variant, k.band, k.front as u8] {
+                    f.u64(v as u64);
+                }
+            }
+        }
+        f.u64(m.powder.count() as u64);
+        for g in m.powder.grains() {
+            for v in [g.x, g.y, g.size] {
+                f.f64(v);
+            }
+            f.u64(g.kind as u64);
+        }
+        let piles = m.surfaces.windows().chain(m.surfaces.dock()).chain(m.surfaces.grounds());
+        for s in piles {
+            f.u64(s.field.count() as u64);
+            for v in s.field.h() {
+                f.f64(*v);
+            }
+        }
+        f.0
+    }
+
+    // Pinned on d45790f: winter must stay bit-for-bit the same. If you change snow on purpose, re-pin.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    const PINNED_STORM: u64 = 0x4392_1eab_2f66_c339;
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    const PINNED_GENTLE: u64 = 0xbe7a_5c75_330b_7401;
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    #[test]
+    fn winter_state_is_pinned() {
+        let now = [pinned_state(SnowPreset::Storm), pinned_state(SnowPreset::Gentle)];
+        let again = [pinned_state(SnowPreset::Storm), pinned_state(SnowPreset::Gentle)];
+        assert_eq!(now, again, "two runs in one process differ");
+        assert_eq!(
+            now,
+            [PINNED_STORM, PINNED_GENTLE],
+            "the state changed: Storm is now {:#018x}, Gentle is now {:#018x}",
+            now[0],
+            now[1]
+        );
     }
 
     #[test]

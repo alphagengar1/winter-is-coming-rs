@@ -15,12 +15,22 @@ open WinterIsComing.app
 Command-line modes, as in the Swift app:
 
 - `--smoke N` runs N seconds with default settings (stored settings untouched), prints timings, quits.
+  `--settings FILE` makes it read that settings file instead (the file is never written).
   `--cursor sleigh|hat|none` picks the cursor companion for it. A smoke run draws even behind a
   locked screen, so it can be measured unattended.
 - `--preferences-snapshot PREFIX` writes `PREFIX-<tab>.png` for every Preferences tab.
 - `--make-icon DIR` writes an `.iconset` (used by the bundle script).
 - `--audition [volume]` plays every bell variant, then the shimmer, and quits.
-- `--snapshot` is not available yet: the renderer only draws to on-screen layers.
+- `--snapshot DIR [name ...] [--settings FILE]` takes pictures without putting anything on screen
+  (`snapshot.rs`). Each scene is a made-up desktop (1440 x 900, fixed windows, a Dock) that snows
+  for a fixed time from a fixed seed; one frame is drawn with the real shaders into a texture, laid
+  over a plain drawing of that desktop and written to `DIR/<name>.png`. One line is printed per
+  picture: `snapshot <name> <width>x<height> fnv1a64=<hash of the pixels>`. The same build and scene
+  give the same file byte for byte, so the pictures of two builds can be compared. Scenes:
+  `winter-gentle`, `winter-storm`, `winter-light`, `winter-festive`, and `winter-saved` (the settings
+  in FILE; only with `--settings`). Names pick scenes; none means all. It starts nothing of the app
+  (no menu bar item, no windows, no Claude corner) and reads no stored settings except FILE. To add
+  a scene, add an entry to `scenes` in `snapshot.rs`.
 
 ## Layout
 
@@ -35,6 +45,12 @@ Command-line modes, as in the Swift app:
 - `mac/prefs.rs`: Preferences window, one table row per control.
 - `mac/delegate.rs`: the Objective-C classes (app, menu and window delegate, action targets).
 - `icon.rs`, `png.rs`: the app icon, drawn with `winter_festive::raster`, and a small PNG writer.
+- `snapshot.rs`: the `--snapshot` mode: the scene list, a scripted `Host`, the made-up desktop and
+  the off-screen drawing (the same calls in the same order as `App::frame`).
+
+The test `winter_state_is_pinned` in `model.rs` (Apple silicon Macs only) runs a minute of Storm and
+of Gentle from a fixed seed and compares a hash of every flake, powder grain and pile height with a
+stored number. If snow is changed on purpose, the failure message gives the new numbers to store.
 
 ## The Claude corner (pet and tray)
 

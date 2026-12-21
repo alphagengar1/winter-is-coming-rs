@@ -1,0 +1,5 @@
+snapshot winter-gentle 1440x900 fnv1a64=9625d689ee402751
+snapshot winter-storm 1440x900 fnv1a64=20cf4bdcaf8a0cfe
+snapshot winter-light 1440x900 fnv1a64=2454f7fa2dedcf86
+snapshot winter-festive 1440x900 fnv1a64=17c6d9defd79aa1f
+snapshot winter-saved 1440x900 fnv1a64=3426895f0583f32f

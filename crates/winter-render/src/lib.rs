@@ -10,11 +10,12 @@ pub mod sprite;
 pub mod textures;
 pub mod particles;
 pub mod piles;
+pub mod png;
 
 #[cfg(target_os = "macos")]
 pub mod metal;
 #[cfg(target_os = "macos")]
-pub use metal::{DisplayRenderer, Frame, FrameStats, Gpu};
+pub use metal::{DisplayRenderer, Frame, FrameStats, Gpu, Image};
 
 pub use atlas::{builtin, Atlas, SlotRect, NO_SLOT};
 pub use batch::SpriteBatch;

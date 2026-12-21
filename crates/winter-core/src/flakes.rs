@@ -93,6 +93,8 @@ pub struct Flake {
     /// Depth band: 0 far, 1 middle, 2 near (drawn in front of the piles)
     pub band: u8,
     pub front: bool,
+    /// Which of its season's colours this piece has (0 for snow)
+    pub tint: u8,
 }
 
 #[derive(Clone, Debug)]
@@ -245,6 +247,7 @@ impl FlakeSystem {
             variant,
             band: if z >= 0.72 { 2 } else if z >= 0.4 { 1 } else { 0 },
             front: is_front,
+            tint: 0,
         });
         true
     }

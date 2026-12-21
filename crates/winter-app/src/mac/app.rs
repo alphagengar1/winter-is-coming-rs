@@ -1,7 +1,7 @@
 //! App state and behaviour (`AppDelegate.swift`, `OverlayController.swift`, the frame half of
 //! `SnowScene.swift`).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::time::Instant;
 
@@ -170,7 +170,7 @@ fn corner_radius() -> f64 {
 impl App {
     pub fn launch(mtm: MainThreadMarker, delegate: Retained<Delegate>, launch: Launch) -> Self {
         let (mut settings, settings_path) = match launch.smoke {
-            Some(_) => (AppSettings::default(), None),
+            Some(_) => (launch.smoke_settings.as_ref().map_or_else(AppSettings::default, |f| AppSettings::load(Path::new(f))), None),
             None => {
                 let p = settings_path();
                 (AppSettings::load(&p), Some(p))
@@ -948,11 +948,6 @@ impl App {
 /// `WINTER_RETINA=1` draws at the display's full scale instead.
 pub fn render_scale(backing: f64) -> f64 {
     if std::env::var_os("WINTER_RETINA").is_some() { backing } else { 1.0 }
-}
-
-pub fn snapshot_unsupported() -> i32 {
-    eprintln!("snapshot: not available in the Rust build yet (the renderer draws only to on-screen layers)");
-    2
 }
 
 /// True while the login session's screen is locked

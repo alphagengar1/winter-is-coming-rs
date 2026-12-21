@@ -13,7 +13,7 @@ Shared with Festive and Play (any OS):
 - `SpriteSink { push, atlas_slot(key, w_px, h_px, premultiplied_rgba_rows_top_down) -> u16 }`. Same key → same slot. `NO_SLOT` when full (atlas grows 256 → 2048 px first).
 - `RecordingSink` for tests.
 
-Metal (macOS only, `winter_render::{Gpu, DisplayRenderer, Frame, FrameStats}`):
+Metal (macOS only, `winter_render::{Gpu, DisplayRenderer, Frame, FrameStats, Image}`):
 
 ```rust
 let mut gpu = Gpu::new()?;                                   // once per app: device, queue, pipelines, snow atlas
@@ -33,6 +33,11 @@ r.release();                                                 // paused / snow of
 ```
 
 `gpu.atlas_slot(..)` registers art outside a frame too.
+
+Off screen: `f.finish_image()` in place of `f.finish()` draws the same three draw calls into a
+texture of the display's size and returns it as an `Image` (`width`, `height`, `rgba`: premultiplied
+RGBA8, top row first). It always draws, waits for the GPU, and needs no view or window. The app's
+`--snapshot` mode uses it.
 
 ## Mapping from the Swift draw order
 

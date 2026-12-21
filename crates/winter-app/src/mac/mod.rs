@@ -22,6 +22,8 @@ use winter_core::CursorPreset;
 
 pub use app::App;
 use delegate::Delegate;
+/// The lights band of a display; the snapshot tool draws the same band
+pub(crate) use overlay::strip_rect;
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -47,13 +49,17 @@ pub struct Launch {
     /// Smoke test: run for this many seconds, print statistics and quit. Touches no stored settings.
     pub smoke: Option<f64>,
     pub smoke_preset: Option<CursorPreset>,
+    /// With a smoke test: read the settings from this file (never written) instead of the defaults
+    pub smoke_settings: Option<String>,
 }
 
 pub fn main(args: Vec<String>) -> i32 {
-    let Some(mtm) = MainThreadMarker::new() else { return 1 };
     if args.iter().any(|a| a == "--snapshot") {
-        return app::snapshot_unsupported();
+        // Scripted scenes drawn off screen to PNG files. Returns before anything of the app starts:
+        // no menu bar item, no windows, no Claude corner, no stored settings.
+        return crate::snapshot::run(&args);
     }
+    let Some(mtm) = MainThreadMarker::new() else { return 1 };
     if let Some(dir) = value(&args, "--make-icon") {
         // Used by Scripts/bundle.sh: writes the app icon as an .iconset folder
         return if crate::icon::write_iconset(dir) { 0 } else { 1 };
@@ -89,6 +95,7 @@ pub fn main(args: Vec<String>) -> i32 {
             "none" => Some(CursorPreset::None),
             _ => None,
         }),
+        smoke_settings: value(&args, "--settings").map(str::to_string),
     };
 
     let ns_app = NSApplication::sharedApplication(mtm);

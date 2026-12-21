@@ -4,6 +4,9 @@
 //! instance buffer write, pile rows only where a pile changed. Up to three frames in flight; if the
 //! GPU falls behind, a frame is skipped instead of blocking the main thread. Nothing allocates per
 //! frame once the buffers have grown to the scene's size.
+//!
+//! A frame can also be drawn off screen into an [`Image`] ([`Frame::finish_image`]): the same three
+//! draw calls into a texture that is read back, for the snapshot tool.
 
 use std::ptr::NonNull;
 use std::time::Instant;
@@ -17,9 +20,9 @@ use objc2_metal::{
     MTLBlendFactor, MTLBlitCommandEncoder, MTLBuffer, MTLClearColor, MTLCommandBuffer, MTLCommandBufferStatus,
     MTLCommandEncoder, MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLDrawable, MTLLibrary,
     MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder,
-    MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResourceOptions,
-    MTLSamplerDescriptor, MTLSamplerMinMagFilter, MTLSamplerState, MTLSize, MTLStoreAction, MTLTexture,
-    MTLTextureDescriptor, MTLTextureUsage,
+    MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResource, MTLResourceOptions,
+    MTLSamplerDescriptor, MTLSamplerMinMagFilter, MTLSamplerState, MTLSize, MTLStorageMode, MTLStoreAction,
+    MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
 };
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 
@@ -260,6 +263,15 @@ pub struct FrameStats {
     pub piles: usize,
 }
 
+/// One frame drawn off screen ([`Frame::finish_image`]) instead of into the display's layer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    /// Premultiplied RGBA8, top row first, no padding between rows
+    pub rgba: Vec<u8>,
+}
+
 /// One display's transparent overlay layer and its per-frame buffers.
 pub struct DisplayRenderer {
     layer: Retained<CAMetalLayer>,
@@ -483,12 +495,86 @@ impl Frame<'_> {
         stats.cpu_ms = t0.elapsed().as_secs_f64() * 1000.0;
         stats
     }
+
+    /// Draw the frame into a picture instead of the display's layer (the snapshot tool). Always
+    /// draws, whether or not anything changed, with the same three draw calls as [`Frame::finish`],
+    /// and waits for the GPU. The layer needs no view or window. `None` when the GPU still reads
+    /// this frame's buffers (an on-screen frame not yet finished) or Metal gives no texture.
+    pub fn finish_image(self) -> Option<Image> {
+        let Frame { r, gpu, t0: _, slot } = self;
+        if !r.piles_this_frame && !r.piles.instances().is_empty() {
+            r.piles.clear();
+            r.dirty = true;
+        }
+        let k = slot?;
+        let image = autoreleasepool(|_| r.submit_image(gpu, k));
+        if image.is_some() {
+            r.next = (k + 1) % SLOTS;
+        }
+        image
+    }
+}
+
+/// What [`DisplayRenderer::prepare`] leaves for [`DisplayRenderer::encode`]
+struct Prepared {
+    atlas: Retained<Texture>,
+    slots: Retained<Buffer>,
+    /// Where each layer starts in the sprite buffer (plus the end)
+    starts: [u32; layer::COUNT + 1],
+    draw_piles: bool,
 }
 
 impl DisplayRenderer {
+    /// On screen: draw into the layer's next drawable and present it
     fn submit(&mut self, gpu: &mut Gpu, k: usize) -> bool {
+        let Some(p) = self.prepare(gpu, k) else { return false };
+        let Some(drawable) = self.layer.nextDrawable() else { return false };
+        let Some(cb) = self.encode(gpu, k, &p, &drawable.texture()) else { return false };
+        let drawable: Retained<ProtocolObject<dyn MTLDrawable>> = ProtocolObject::from_retained(drawable);
+        cb.presentDrawable(&drawable);
+        cb.commit();
+        self.frames[k].in_flight = Some(cb);
+        true
+    }
+
+    /// Off screen: draw into a texture of the drawable's size, wait for the GPU and read it back
+    fn submit_image(&mut self, gpu: &mut Gpu, k: usize) -> Option<Image> {
+        let p = self.prepare(gpu, k)?;
+        let size = self.drawable_size();
+        let (w, h) = (size.width as usize, size.height as usize);
+        let desc = unsafe {
+            MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(MTLPixelFormat::BGRA8Unorm, w, h, false)
+        };
+        desc.setUsage(MTLTextureUsage::RenderTarget);
+        // Managed: the GPU's copy is brought back to main memory by the blit below, on every Mac
+        desc.setStorageMode(MTLStorageMode::Managed);
+        let target = gpu.device.newTextureWithDescriptor(&desc)?;
+        let cb = self.encode(gpu, k, &p, &target)?;
+        let blit = cb.blitCommandEncoder()?;
+        let resource: &ProtocolObject<dyn MTLResource> = ProtocolObject::from_ref(&*target);
+        blit.synchronizeResource(resource);
+        blit.endEncoding();
+        cb.commit();
+        cb.waitUntilCompleted();
+        if cb.status() != MTLCommandBufferStatus::Completed {
+            return None;
+        }
+        let mut rgba = vec![0u8; w * h * 4];
+        let region = MTLRegion { origin: MTLOrigin { x: 0, y: 0, z: 0 }, size: MTLSize { width: w, height: h, depth: 1 } };
+        unsafe {
+            target.getBytes_bytesPerRow_fromRegion_mipmapLevel(NonNull::new(rgba.as_mut_ptr().cast()).unwrap(), w * 4, region, 0);
+        }
+        // The texture is BGRA
+        for px in rgba.chunks_exact_mut(4) {
+            px.swap(0, 2);
+        }
+        Some(Image { width: w as u32, height: h as u32, rgba })
+    }
+
+    /// Bring the atlas up to date and copy this frame's sprites and pile instances into slot `k`'s buffers
+    fn prepare(&mut self, gpu: &mut Gpu, k: usize) -> Option<Prepared> {
         gpu.sync_atlas();
-        let (Some(atlas), Some(slots)) = (gpu.atlas_tex.clone(), gpu.slot_buf.clone()) else { return false };
+        let (Some(atlas), Some(slots)) = (gpu.atlas_tex.clone(), gpu.slot_buf.clone()) else { return None };
         let device = gpu.device.clone();
         let f = &mut self.frames[k];
 
@@ -505,16 +591,22 @@ impl DisplayRenderer {
             dst[..inst.len()].copy_from_slice(inst);
         }
         let draw_piles = !inst.is_empty() && f.data.is_some() && f.piles.is_some();
+        Some(Prepared { atlas, slots, starts, draw_piles })
+    }
 
-        let Some(drawable) = self.layer.nextDrawable() else { return false };
-        let Some(cb) = gpu.queue.commandBuffer() else { return false };
+    /// Encode the frame's three draws (sprites behind the piles, the piles, everything else) into
+    /// `target`, cleared to transparent first. The caller presents or reads back, and commits.
+    fn encode(&self, gpu: &Gpu, k: usize, p: &Prepared, target: &Texture) -> Option<Retained<CommandBuffer>> {
+        let f = &self.frames[k];
+        let inst = self.piles.instances();
+        let cb = gpu.queue.commandBuffer()?;
         let pass = MTLRenderPassDescriptor::new();
         let ca = unsafe { pass.colorAttachments().objectAtIndexedSubscript(0) };
-        ca.setTexture(Some(&drawable.texture()));
+        ca.setTexture(Some(target));
         ca.setLoadAction(MTLLoadAction::Clear);
         ca.setStoreAction(MTLStoreAction::Store);
         ca.setClearColor(MTLClearColor { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.0 });
-        let Some(enc) = cb.renderCommandEncoderWithDescriptor(&pass) else { return false };
+        let enc = cb.renderCommandEncoderWithDescriptor(&pass)?;
 
         let v = self.view;
         let side = gpu.atlas_tex_side as f32;
@@ -530,9 +622,9 @@ impl DisplayRenderer {
         unsafe {
             enc.setVertexBytes_length_atIndex(u_ptr, u_len, 2);
             enc.setFragmentBytes_length_atIndex(u_ptr, u_len, 2);
-            enc.setFragmentTexture_atIndex(Some(&atlas), 0);
+            enc.setFragmentTexture_atIndex(Some(&p.atlas), 0);
             enc.setFragmentSamplerState_atIndex(Some(&gpu.sampler), 0);
-            enc.setVertexBuffer_offset_atIndex(Some(&slots), 0, 1);
+            enc.setVertexBuffer_offset_atIndex(Some(&p.slots), 0, 1);
             enc.setVertexBuffer_offset_atIndex(f.sprites.as_deref(), 0, 0);
         }
         let draw_sprites = |from: u32, to: u32| {
@@ -544,10 +636,10 @@ impl DisplayRenderer {
                 }
             }
         };
-        let behind_piles = starts[layer::PILES as usize];
+        let behind_piles = p.starts[layer::PILES as usize];
         enc.setRenderPipelineState(&gpu.sprite_pso);
         draw_sprites(0, behind_piles);
-        if draw_piles {
+        if p.draw_piles {
             enc.setRenderPipelineState(&gpu.pile_pso);
             unsafe {
                 enc.setVertexBuffer_offset_atIndex(f.piles.as_deref(), 0, 0);
@@ -559,12 +651,8 @@ impl DisplayRenderer {
             }
             enc.setRenderPipelineState(&gpu.sprite_pso);
         }
-        draw_sprites(behind_piles, starts[layer::COUNT]);
+        draw_sprites(behind_piles, p.starts[layer::COUNT]);
         enc.endEncoding();
-        let drawable: Retained<ProtocolObject<dyn MTLDrawable>> = ProtocolObject::from_retained(drawable);
-        cb.presentDrawable(&drawable);
-        cb.commit();
-        f.in_flight = Some(cb);
-        true
+        Some(cb)
     }
 }
