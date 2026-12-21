@@ -112,8 +112,8 @@ fn the_new_settings_round_trip_with_their_json_names() {
     assert_eq!(v["seasonTuning"]["autumn"]["amount"], 1.5);
     assert_eq!(v["seasonTuning"]["autumn"]["piles"], false);
     assert_eq!(v["seasonTuning"]["newYear"]["lights"], true);
-    let names: Vec<String> = v["seasonTuning"].as_object().unwrap().keys().cloned().collect();
-    assert_eq!(names, ["autumn", "confetti", "halloween", "newYear", "rain", "spring", "summer", "valentines"]);
+    let names: BTreeSet<&str> = v["seasonTuning"].as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(names, BTreeSet::from(["autumn", "confetti", "halloween", "newYear", "rain", "spring", "summer", "valentines"]));
     assert_eq!(s.birthday(), Some((7, 19)));
 
     // Through a real file too
