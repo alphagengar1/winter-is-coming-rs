@@ -166,6 +166,48 @@ pub struct FestiveArt {
 
 const MULTI: [[f64; 3]; 5] = [[1.0, 0.25, 0.22], [0.25, 0.85, 0.35], [1.0, 0.78, 0.25], [0.3, 0.55, 1.0], [1.0, 0.45, 0.75]];
 const WARM: [f64; 3] = [1.0, 0.84, 0.55];
+
+// The colours that go with the other seasons. A string repeats its list bulb by bulb, so a colour
+// written twice shows twice as often.
+const PUMPKIN: [f64; 3] = [1.0, 0.44, 0.08];
+const PURPLE: [f64; 3] = [0.58, 0.26, 0.92];
+const MOSS: [f64; 3] = [0.50, 0.68, 0.22];
+const HARVEST_AMBER: [f64; 3] = [1.0, 0.72, 0.16];
+/// Autumn and Halloween: pumpkin orange and deep purple, with a moss green and an amber between
+const HARVEST: [[f64; 3]; 6] = [PUMPKIN, PURPLE, HARVEST_AMBER, PUMPKIN, PURPLE, MOSS];
+
+const HEART_PINK: [f64; 3] = [1.0, 0.48, 0.70];
+const HEART_RED: [f64; 3] = [1.0, 0.14, 0.20];
+const SOFT_WHITE: [f64; 3] = [1.0, 0.90, 0.88];
+/// Valentine's Day: pink, red and a soft white
+const HEARTS: [[f64; 3]; 3] = [HEART_PINK, HEART_RED, SOFT_WHITE];
+
+const GOLD: [f64; 3] = [1.0, 0.74, 0.20];
+const WARM_WHITE: [f64; 3] = [1.0, 0.93, 0.80];
+const CHAMPAGNE: [f64; 3] = [0.97, 0.83, 0.60];
+/// New Year: gold and warm white in turn, and one bulb in seven champagne
+const GALA: [[f64; 3]; 7] = [GOLD, WARM_WHITE, GOLD, WARM_WHITE, GOLD, CHAMPAGNE, WARM_WHITE];
+
+const BLOSSOM_PINK: [f64; 3] = [1.0, 0.66, 0.80];
+const PETAL_WHITE: [f64; 3] = [1.0, 0.96, 0.95];
+const PALE_GREEN: [f64; 3] = [0.70, 0.93, 0.62];
+const LILAC: [f64; 3] = [0.82, 0.68, 1.0];
+/// Spring: soft pink, white and pale green, and one bulb in seven lilac
+const BLOSSOM: [[f64; 3]; 7] = [BLOSSOM_PINK, PETAL_WHITE, PALE_GREEN, BLOSSOM_PINK, PETAL_WHITE, LILAC, PALE_GREEN];
+
+/// The colours a string in `mode` repeats, bulb by bulb. Winter's two choices are what they
+/// always were: warm white is one colour, and everything else that is not a season's own list
+/// (multicoloured, and "off" while a Claude status lights the strand) uses the five colours.
+fn palette(mode: LightMode) -> &'static [[f64; 3]] {
+    match mode {
+        LightMode::Warm => std::slice::from_ref(&WARM),
+        LightMode::Off | LightMode::Multi => &MULTI,
+        LightMode::Harvest => &HARVEST,
+        LightMode::Hearts => &HEARTS,
+        LightMode::Gala => &GALA,
+        LightMode::Blossom => &BLOSSOM,
+    }
+}
 const WIRE: [f64; 4] = [0.10, 0.22, 0.13, 0.9];
 const REIN: [f64; 3] = [0.36, 0.22, 0.12];
 /// Reins run from Santa's mitten along both harnesses
@@ -357,6 +399,7 @@ impl FestiveArt {
     ) {
         let spacing = s.light_spacing.max(4.0);
         let n = lights::count(max_x - min_x, spacing);
+        let colours = palette(s.lights);
         let mut prev: Option<(f64, f64)> = None;
         for i in 0..=n {
             let offset = i as f64 * spacing;
@@ -368,7 +411,7 @@ impl FestiveArt {
             // The string stirs a little in the wind
             let sway = (time * 1.3 + i as f64 * 0.7).sin() * (0.4 + wind.abs() / 60.0).min(1.6);
             let p = (x + sway, y - 1.0 - lights::sag(offset));
-            let base = if s.lights == LightMode::Warm { WARM } else { MULTI[(i + seed_index) % MULTI.len()] };
+            let base = colours[(i + seed_index) % colours.len()];
             let own = twinkle(i + seed_index * 31, time);
             // A status recolours the bulb and gives it a bigger, stronger halo
             let (col, level, halo) = match glow.bulb(i, n, base, own, time) {
