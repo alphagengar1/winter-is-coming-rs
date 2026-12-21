@@ -58,14 +58,14 @@ Three files draw the corner; the decisions about what to show come from `winter_
 the controller in `mac/claude.rs`.
 
 - `mac/corner.rs`: `Corner`, the borderless panels on the main display (pet, tray, and the limits
-  gauge with its numbers card, see Limits below). The pet panel draws the animation frames, the Santa cap and the
+  gauge with its numbers card, see Limits below). The pet panel draws the animation frames, the hat and the
   badge, runs the frame timer and reports hover and clicks.
   The tray panel stacks the row views, scrolls past four rows with a "+N more" pill, and places
   itself above the pet (or the screen's corner with no pet).
 - `mac/rowlook.rs`: one row's view (`row_view`, `row_height`): status mark, title, body or detail
   box, permission requests with their buttons, the hover controls and the reply field.
 - `mac/petart.rs`: finds pet folders, decodes a sheet with macOS's own image code and cuts it into
-  frame images, plus the cap image.
+  frame images, plus hat images (`HatImage`, `hat_image`, `santa_hat`).
 
 Who owns which state:
 
@@ -83,6 +83,28 @@ Two rules that are easy to break:
   the keyboard over.
 - The tray panel may become the key window only through a reply field, and gives the keyboard back
   when the reply box closes, so typing never stays captured away from the app in front.
+
+### The hat
+
+The pet wears one hat, or none. It starts with the Santa cap. `Corner::set_hat` puts on another
+(`Some(petart::HatImage)`) or takes it off (`None`), at any time, pet showing or not. A hat is a
+picture plus three numbers, all in points at pet size 96 and scaled with the pet: its size, `sit`
+(how far its bottom reaches below the top of the head) and `dx` (how far it is moved right of the
+head's centre). The Santa cap is 39 x 21 points (13 x 7 art pixels), sits 3 points (one art pixel)
+into the head and is not moved.
+
+On every animation frame the hat is placed on that frame's head top (`cap_rect`); a frame with no
+head found hides it. The pet panel is made big enough for the hat on every frame's head and for the
+badge (`content_rect`), and the badge keeps clear of the hat on the resting frame (`badge_rect`).
+So when the hat changes, the panel, the badge and the gauge are laid out again at once: a taller hat
+grows the panel upward, no hat shrinks it to the bare pet, and the feet stay where they were.
+
+`--corner-snapshot PREFIX --hat none` draws the corner pictures with no hat, and `--hat tall` with a
+made-up top hat of 9 x 12 art pixels, 2 pixels into the head and 1 pixel to the right, to check the
+layout with a hat that is not the Santa cap. `--hat swap` puts on the test hat, then no hat, then
+the Santa cap again, so its pictures must be the same files as a run without `--hat`. In all three
+the hats are put on while the pet shows, the way the app swaps them. Without `--hat` the pictures
+are the Santa cap's, as before hats could change.
 
 ### Limits
 

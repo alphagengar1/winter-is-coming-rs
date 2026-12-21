@@ -74,9 +74,10 @@ pub fn main(args: Vec<String>) -> i32 {
     }
     if let Some(prefix) = value(&args, "--corner-snapshot") {
         // Look check: renders the pet in each animation and the tray with sample rows to PNG files,
-        // touching no stored settings
+        // touching no stored settings. `--hat none|tall|swap` takes the Santa cap off, puts on a test hat,
+        // or tries both and puts the Santa cap back (the pictures must match a run without `--hat`).
         let _app = NSApplication::sharedApplication(mtm);
-        return corner::snapshot(mtm, prefix);
+        return corner::snapshot(mtm, prefix, value(&args, "--hat"));
     }
     if let Some(prefix) = value(&args, "--preferences-snapshot") {
         // Layout check: renders each Preferences tab with default settings, touching no stored settings

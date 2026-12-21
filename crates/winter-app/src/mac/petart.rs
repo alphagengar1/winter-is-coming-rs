@@ -1,6 +1,6 @@
 //! The pet's art: find pet folders, decode a Codex-format sheet with macOS's own image code and cut
 //! it into one `CGImage` per animation frame, plus where the frames are drawn in and where each
-//! head top is (for the Santa cap).
+//! head top is (for the hat), plus hats as images.
 
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -178,22 +178,39 @@ pub fn load(info: &PetInfo) -> Option<PetArt> {
     Some(PetArt { info: info.clone(), frames, bbox, head })
 }
 
-/// The Santa cap as an image, and its size in points
-pub fn cap_image() -> (CFRetained<CGImage>, (f64, f64)) {
-    let canvas = winter_festive::art::santa_cap();
+/// A hat for the pet's head, ready to draw. Every number is in points at pet size 96; the corner
+/// scales them with the pet.
+pub struct HatImage {
+    pub image: CFRetained<CGImage>,
+    /// Width and height
+    pub size: (f64, f64),
+    /// How far the bottom of the hat reaches below the top of the head
+    pub sit: f64,
+    /// How far the hat is moved to the right of the head's centre
+    pub dx: f64,
+}
+
+/// A hat drawn on `canvas`, shown `size` points big, overlapping the head by `sit` points and
+/// moved `dx` points to the right (all at pet size 96)
+pub fn hat_image(canvas: &winter_festive::raster::Canvas, size: (f64, f64), sit: f64, dx: f64) -> HatImage {
     let (w, h) = (canvas.pixel_width() as usize, canvas.pixel_height() as usize);
     let rgba = canvas.to_rgba8();
     debug_assert_eq!(rgba.len(), w * h * 4);
-    let ctx = bitmap_context(w, h).expect("bitmap context for the cap");
+    let ctx = bitmap_context(w, h).expect("bitmap context for the hat");
     // The context owns its buffer; fill it row by row (its stride may be wider than w * 4)
     let data = CGBitmapContextGetData(Some(&ctx)) as *mut u8;
     let stride = CGBitmapContextGetBytesPerRow(Some(&ctx));
-    assert!(!data.is_null() && stride >= w * 4, "cap context buffer");
+    assert!(!data.is_null() && stride >= w * 4, "hat context buffer");
     for y in 0..h {
         unsafe { std::ptr::copy_nonoverlapping(rgba.as_ptr().add(y * w * 4), data.add(y * stride), w * 4) };
     }
-    let image = CGBitmapContextCreateImage(Some(&ctx)).expect("cap image");
-    (image, winter_festive::art::SANTA_CAP)
+    let image = CGBitmapContextCreateImage(Some(&ctx)).expect("hat image");
+    HatImage { image, size, sit, dx }
+}
+
+/// The Santa cap: its bottom is one art pixel (3 points) below the head top, centred on the head
+pub fn santa_hat() -> HatImage {
+    hat_image(&winter_festive::art::santa_cap(), winter_festive::art::SANTA_CAP, 3.0, 0.0)
 }
 
 #[cfg(test)]
@@ -283,15 +300,17 @@ mod tests {
     }
 
     #[test]
-    fn cap_image_matches_its_canvas() {
+    fn santa_hat_matches_its_canvas() {
         let canvas = winter_festive::art::santa_cap();
-        let (img, size) = cap_image();
+        let hat = santa_hat();
+        let img = &hat.image;
         let (w, h) = (canvas.pixel_width() as usize, canvas.pixel_height() as usize);
-        assert_eq!((CGImage::width(Some(&img)), CGImage::height(Some(&img))), (w, h));
-        assert_eq!(size, winter_festive::art::SANTA_CAP);
+        assert_eq!((CGImage::width(Some(img)), CGImage::height(Some(img))), (w, h));
+        assert_eq!(hat.size, winter_festive::art::SANTA_CAP);
+        assert_eq!((hat.sit, hat.dx), (3.0, 0.0));
         // Read the pixels back: draw the image into a fresh context and compare with the canvas
         let ctx = bitmap_context(w, h).unwrap();
-        CGContext::draw_image(Some(&ctx), CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(w as f64, h as f64)), Some(&img));
+        CGContext::draw_image(Some(&ctx), CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(w as f64, h as f64)), Some(img));
         let back = tight_pixels(&ctx, w, h).unwrap();
         let want = canvas.to_rgba8();
         assert!(want.chunks(4).any(|p| p[3] > 0), "the cap has opaque pixels");
