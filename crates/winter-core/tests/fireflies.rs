@@ -62,9 +62,11 @@ fn flies_stay_on_the_screen_low_but_off_the_bottom_for_ten_minutes() {
         for _ in 0..10 * 60 * 60 {
             s.step(DT, SCREEN);
             for f in s.flies() {
-                assert!(f.x > SCREEN.min_x + 5.0 && f.x < SCREEN.max_x() - 5.0, "x {} left the screen", f.x);
-                assert!(f.y > SCREEN.min_y + 20.0, "y {} is at the very bottom", f.y);
-                assert!(f.y < SCREEN.min_y + SCREEN.height * 0.75, "y {} is too high", f.y);
+                // They turn back by themselves well before the edges of the area they keep to
+                // (10 points inside the sides, from 37 points up to 0.74 of the height)
+                assert!(f.x > SCREEN.min_x + 12.0 && f.x < SCREEN.max_x() - 12.0, "x {} is at the screen's side", f.x);
+                assert!(f.y > SCREEN.min_y + 40.0, "y {} is at the very bottom", f.y);
+                assert!(f.y < SCREEN.min_y + SCREEN.height * 0.735, "y {} is too high", f.y);
                 samples += 1;
                 low += (f.y < two_thirds) as u64;
             }
@@ -91,6 +93,31 @@ fn flies_use_the_whole_width_and_most_of_the_lower_two_thirds() {
         }
     }
     assert!(seen.iter().flatten().all(|&v| v), "{seen:?}");
+}
+
+#[test]
+fn flies_stay_spread_over_the_screen_instead_of_bunching_up() {
+    // Looked at every ten seconds for ten minutes, over eight nights: a quarter of the width is
+    // hardly ever without a fly (flies that wandered with no home of their own would leave one
+    // empty at about one look in ten), and no quarter ever holds most of them
+    let (mut looks, mut empty) = (0, 0);
+    for seed in 1..=8 {
+        let mut s = settled(14, seed);
+        for step in 0..10 * 60 * 60 {
+            s.step(DT, SCREEN);
+            if step % 600 == 0 {
+                let mut quarters = [0; 4];
+                for f in s.flies() {
+                    quarters[((((f.x - SCREEN.min_x) / SCREEN.width) * 4.0) as usize).min(3)] += 1;
+                }
+                looks += 1;
+                empty += quarters.iter().filter(|&&n| n == 0).count();
+                assert!(quarters.iter().all(|&n| n <= 8), "{quarters:?} with seed {seed}");
+            }
+        }
+    }
+    assert_eq!(looks, 480);
+    assert!(empty <= 12, "a quarter of the width was empty at {empty} of {looks} looks");
 }
 
 #[test]
@@ -141,7 +168,7 @@ fn speed_stays_within_limits_and_the_heading_turns_smoothly_but_never_stops_turn
         }
     }
     // The limits are used, not just respected: some flies dawdle and some hurry
-    assert!(slowest < 15.0 && fastest > 25.0, "{slowest} to {fastest}");
+    assert!(slowest < 17.0 && fastest > 26.0, "{slowest} to {fastest}");
     // A fly turning back at an edge turns faster than one wandering, but still gently
     assert!(sharpest > 0.01, "{sharpest}");
 }

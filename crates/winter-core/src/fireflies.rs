@@ -1,16 +1,18 @@
 //! Fireflies: the summer-night effect. Nothing falls in summer; after dark a few small lights drift
 //! slowly over the desktop and blink.
 //!
-//! Each fly wanders on a path that always curves: its heading drifts toward a turning speed that is
-//! picked anew every second or two, and on top of that it weaves gently from side to side, which
-//! reads as bobbing. Before an edge of the area it keeps to, it turns back. It is dark most of the
-//! time and gives a soft pulse of light every few seconds, on a rhythm of its own. Flies do not know
-//! about windows.
+//! Each fly wanders on a path that always curves: its course drifts toward a turning speed that is
+//! picked anew every second or two, and it flies along that course weaving gently from side to
+//! side, which reads as bobbing. Before an edge of the area it keeps to, it turns back. Each fly also has a home
+//! spot and leans back toward it when it has strayed far, and homes are picked apart from each
+//! other, so the flies stay spread over the screen instead of bunching up by chance. A fly is dark
+//! most of the time and gives a soft pulse of light every few seconds, on a rhythm of its own.
+//! Flies do not know about windows.
 //!
 //! Coordinates are the ones the flakes use: global points, origin bottom-left, y up.
 //!
 //! Storage has a fixed capacity, so stepping never allocates. A step costs a few dozen
-//! multiplications for each fly and no sine or cosine: headings are turned by a small rotation.
+//! multiplications for each fly and no sine or cosine: courses are turned by a small rotation.
 //! Random numbers are drawn only when a fly picks a new turn or starts a new pulse, so the same seed
 //! and the same calls give the same night.
 
@@ -36,7 +38,8 @@ pub struct Firefly {
 /// What is not drawn: how one fly moves and when it lights up.
 #[derive(Clone, Copy, Debug)]
 struct Motion {
-    /// Heading, kept one unit long
+    /// The course it is on, kept one unit long. It flies along this swung a little to one side
+    /// and the other by the weave.
     hx: f64,
     hy: f64,
     /// px/s now, and the speed it is easing toward
@@ -47,12 +50,15 @@ struct Motion {
     turn_goal: f64,
     /// Seconds until it picks a new turning and a new speed
     wander_in: f64,
+    /// The spot it wanders around
+    home_x: f64,
+    home_y: f64,
     /// The weave: a point going round a circle (kept one unit long), how fast it goes round in
-    /// radians per second, and how hard the weave turns the heading in radians per second
+    /// radians per second, and how far it swings the fly off its course to each side, in radians
     wc: f64,
     ws: f64,
     weave_freq: f64,
-    weave_amp: f64,
+    swing: f64,
     /// Seconds since this pulse began; below zero while a new fly waits for its first one
     clock: f64,
     /// Seconds from the start of this pulse to the start of the next
@@ -111,10 +117,11 @@ impl Roam {
         }
     }
 
-    /// A place for a fly to start: anywhere in the area but its turning-back strips
+    /// A place for a fly to start and to have its home: anywhere in the area but its turning-back
+    /// strips, so a fly near its home is left to wander
     fn spot(&self, rng: &mut SeededRng) -> (f64, f64) {
-        let x = rng.range(self.left + self.side_strip * 0.5, self.right - self.side_strip * 0.5);
-        let y = rng.range(self.bottom + self.level_strip * 0.5, self.top - self.level_strip * 0.5);
+        let x = rng.range(self.left + self.side_strip, self.right - self.side_strip);
+        let y = rng.range(self.bottom + self.level_strip, self.top - self.level_strip);
         (x, y)
     }
 }
@@ -151,10 +158,15 @@ fn pulse(u: f64, hold: f64) -> f64 {
 /// Pick the numbers of a fly's next pulse
 fn next_pulse(m: &mut Motion, rng: &mut SeededRng) {
     m.period = (m.rhythm * rng.range(0.88, 1.12)).clamp(FireflySystem::MIN_PERIOD, FireflySystem::MAX_PERIOD);
-    m.hold = rng.range(0.06, 0.25);
+    m.hold = rng.range(0.15, 0.6);
     m.second = if rng.unit() < m.doubles { FireflySystem::RISE + m.hold + FireflySystem::SECOND_AFTER } else { 0.0 };
     m.lit = FireflySystem::RISE + m.hold + FireflySystem::FADE + m.second;
     m.peak = m.brightness * rng.range(0.85, 1.0);
+}
+
+/// The square of the distance from (x, y) to the nearest fly's home; endless when there are no flies
+fn nearest_home(motion: &[Motion], x: f64, y: f64) -> f64 {
+    motion.iter().map(|m| (m.home_x - x).powi(2) + (m.home_y - y).powi(2)).fold(f64::INFINITY, f64::min)
 }
 
 /// Pick a fly's next turning and speed, and how long it keeps them
@@ -202,14 +214,20 @@ impl FireflySystem {
     /// In a double pulse the second one starts this long into the fade of the first, seconds
     const SECOND_AFTER: f64 = 0.22;
     /// Speeds picked for flies at the back and in front, px/s (inside MIN_SPEED...MAX_SPEED)
-    const FAR_SPEED: (f64, f64) = (13.5, 21.0);
-    const NEAR_SPEED: (f64, f64) = (17.0, 28.0);
+    const FAR_SPEED: (f64, f64) = (15.0, 24.0);
+    const NEAR_SPEED: (f64, f64) = (19.0, 29.0);
     /// Share of flies that are in front
     const NEAR_SHARE: f64 = 0.3;
     /// Most a fly's own wandering turns it, radians per second
-    const WANDER: f64 = 0.6;
+    const WANDER: f64 = 0.7;
     /// How hard a fly turns back at the very edge of its area, radians per second
-    const STEER: f64 = 2.0;
+    const STEER: f64 = 1.7;
+    /// A fly wanders freely within this many points of its home; further out it turns back toward
+    /// home, by up to this many radians per second
+    const RANGE: f64 = 120.0;
+    const HOMING: f64 = 0.9;
+    /// Spots tried for a new fly's home; the one furthest from every other home is taken
+    const HOME_TRIES: usize = 6;
     /// How quickly turning and speed follow what was picked, per second
     const TURN_EASE: f64 = 2.5;
     const SPEED_EASE: f64 = 1.0;
@@ -220,7 +238,7 @@ impl FireflySystem {
     const BOTTOM_SHARE: f64 = 0.03;
     const TOP_SHARE: f64 = 0.74;
     /// A fly starts turning back this far inside an edge of that area, points
-    const STRIP: f64 = 120.0;
+    const STRIP: f64 = 140.0;
     /// Shortest and longest wait between two arrivals or two leavings, seconds
     const MIN_EVERY: f64 = 0.1;
     const MAX_EVERY: f64 = 2.0;
@@ -351,21 +369,41 @@ impl FireflySystem {
             f.glow = m.peak * g;
             if g == 0.0 && !(f.x >= bounds.min_x && f.x <= max_x && f.y >= bounds.min_y && f.y <= max_y) {
                 // The display moved or shrank and left this fly outside it. While it is dark
-                // nobody sees it, so it is put back inside.
+                // nobody sees it, so it is put back inside, with a new home there.
                 (f.x, f.y) = roam.spot(&mut self.rng);
+                (m.home_x, m.home_y) = (f.x, f.y);
             }
 
             // Path: now and then a new turning and speed
             m.wander_in -= dt;
             if m.wander_in <= 0.0 {
                 next_wander(m, f.near, &mut self.rng);
+                // The same moment keeps its home inside the area, should the display have changed
+                m.home_x = m.home_x.max(roam.left).min(roam.right);
+                m.home_y = m.home_y.max(roam.bottom).min(roam.top);
+            }
+            // Outside its range around home, a fly's own wandering gives way to turning back toward
+            // home: the further out, the more, and fully when it is heading away
+            let mut goal = m.turn_goal;
+            let (rx, ry) = (m.home_x - f.x, m.home_y - f.y);
+            let out = (rx * rx + ry * ry) * (1.0 / (Self::RANGE * Self::RANGE)) - 1.0;
+            if out > 0.0 {
+                let across = (m.hx * ry - m.hy * rx) * (1.0 / Self::RANGE);
+                let way = if m.hx * rx + m.hy * ry >= 0.0 {
+                    across.max(-1.0).min(1.0)
+                } else if across >= 0.0 {
+                    1.0
+                } else {
+                    -1.0
+                };
+                let pull = out.min(1.0);
+                goal = goal * (1.0 - pull) + Self::HOMING * pull * way;
             }
             // Near an edge of its area the fly's own wandering gives way to turning back inward.
             // (ax, ay) points away from the edges it is close to; its longer side is how close.
             let ax = closeness(f.x - roam.left, roam.inv_side) - closeness(roam.right - f.x, roam.inv_side);
             let ay = closeness(f.y - roam.bottom, roam.inv_level) - closeness(roam.top - f.y, roam.inv_level);
             let near_edge = ax.abs().max(ay.abs());
-            let mut goal = m.turn_goal;
             if near_edge > 0.0 {
                 let across = m.hx * ay - m.hy * ax;
                 let along = m.hx * ax + m.hy * ay;
@@ -390,17 +428,22 @@ impl FireflySystem {
             m.wc = wc * fix;
             m.ws = ws * fix;
 
-            // The heading turns the same way
-            let a = (m.turn + m.weave_amp * m.wc) * dt;
+            // The course turns the same way
+            let a = m.turn * dt;
             let (hx, hy) = (m.hx - m.hy * a, m.hy + m.hx * a);
             let fix = 1.5 - 0.5 * (hx * hx + hy * hy);
             m.hx = hx * fix;
             m.hy = hy * fix;
 
+            // The fly heads along its course swung aside by the weave. The swing is a small
+            // angle, so its cosine and sine are a few multiplications.
+            let t = m.swing * m.ws;
+            let (cos, sin) = (1.0 - 0.5 * t * t, t * (1.0 - t * t * (1.0 / 6.0)));
+            let far = m.speed * dt;
+            let dx = (m.hx * cos - m.hy * sin) * far;
+            let dy = (m.hy * cos + m.hx * sin) * far;
             // Move. A step that would leave the area is not taken on that axis. Turning back keeps
             // flies well inside, so this is only a last line of defence.
-            let dx = m.hx * m.speed * dt;
-            let dy = m.hy * m.speed * dt;
             let (nx, ny) = (f.x + dx, f.y + dy);
             if !((nx < roam.left && dx < 0.0) || (nx > roam.right && dx > 0.0)) {
                 f.x = nx;
@@ -411,21 +454,28 @@ impl FireflySystem {
         }
     }
 
-    /// One new fly, dark, somewhere in the middle of the area
+    /// One new fly, dark, at a home spot of its own away from the other flies' homes
     fn arrive(&mut self, roam: &Roam) {
         if self.flies.len() >= self.capacity {
             return;
         }
         let rng = &mut self.rng;
+        let (mut x, mut y) = roam.spot(rng);
+        let mut room = nearest_home(&self.motion, x, y);
+        for _ in 1..Self::HOME_TRIES {
+            let (cx, cy) = roam.spot(rng);
+            let r = nearest_home(&self.motion, cx, cy);
+            if r > room {
+                (x, y, room) = (cx, cy, r);
+            }
+        }
         let near = rng.unit() < Self::NEAR_SHARE;
-        let (x, y) = roam.spot(rng);
-        let size = if near { rng.range(2.1, 2.9) } else { rng.range(1.2, 1.8) };
+        let size = if near { rng.range(2.4, 3.2) } else { rng.range(1.3, 2.0) };
         // The only sines and cosines: once for a new fly, never while stepping
         let (hy, hx) = rng.range(0.0, std::f64::consts::TAU).sin_cos();
         let (ws, wc) = rng.range(0.0, std::f64::consts::TAU).sin_cos();
-        let weave_freq = rng.range(1.6, 3.0);
-        // The weave swings the heading this far to each side, radians
-        let swing = rng.range(0.2, 0.45);
+        let weave_freq = rng.range(1.2, 2.0);
+        let swing = rng.range(0.3, 0.55);
         let (slow, fast) = if near { Self::NEAR_SPEED } else { Self::FAR_SPEED };
         let mut m = Motion {
             hx,
@@ -435,20 +485,22 @@ impl FireflySystem {
             turn: 0.0,
             turn_goal: 0.0,
             wander_in: 0.0,
+            home_x: x,
+            home_y: y,
             wc,
             ws,
             weave_freq,
-            weave_amp: swing * weave_freq,
+            swing,
             clock: 0.0,
             period: 0.0,
             hold: 0.0,
             second: 0.0,
             lit: 0.0,
             peak: 0.0,
-            rhythm: rng.range(2.4, 5.4),
+            rhythm: rng.range(3.0, 5.6),
             brightness: if near { rng.range(0.85, 1.0) } else { rng.range(0.5, 0.8) },
-            // Most flies seldom pulse twice; a few do it nearly every other time
-            doubles: 0.05 + 0.4 * rng.unit() * rng.unit(),
+            // Most flies seldom pulse twice; a few do it about one time in three
+            doubles: 0.04 + 0.26 * rng.unit() * rng.unit(),
             leaving: false,
         };
         next_wander(&mut m, near, rng);
