@@ -29,7 +29,7 @@ use objc2_app_kit::{
     NSViewBoundsDidChangeNotification, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
-use objc2_core_graphics::{CGBitmapContextCreateImage, CGBitmapContextGetData, CGColorSpace, CGContext, CGImage};
+use objc2_core_graphics::{CGBitmapContextCreateImage, CGColorSpace, CGContext, CGImage};
 use objc2_foundation::{
     NSAttributedString, NSDictionary, NSNotification, NSNotificationCenter, NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes,
     NSRange, NSSize, NSString, NSTimer,
@@ -1028,17 +1028,7 @@ fn art_image(w: usize, h: usize, art: &[[u8; 4]], block: usize) -> Option<CFReta
 
 /// The resting frame's (idle, first) alpha, row 0 at the top: (alpha, width, height)
 fn rest_alpha(art: &PetArt) -> Option<(Vec<u8>, usize, usize)> {
-    let img = art.frames.first()?.first()?;
-    let (w, h) = (CGImage::width(Some(img)), CGImage::height(Some(img)));
-    let space = CGColorSpace::new_device_rgb()?;
-    let raw = unsafe { CGBitmapContextCreate(std::ptr::null_mut(), w, h, 8, w * 4, Some(&space), PREMULTIPLIED_LAST) }?;
-    let ctx: CFRetained<CGContext> = unsafe { CFRetained::from_raw(raw) };
-    CGContext::draw_image(Some(&ctx), CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(w as f64, h as f64)), Some(img));
-    let data = CGBitmapContextGetData(Some(&ctx)) as *const u8;
-    if data.is_null() {
-        return None;
-    }
-    let rgba = unsafe { std::slice::from_raw_parts(data, w * h * 4) };
+    let (rgba, w, h) = art.pixels(0, 0)?;
     Some((rgba.chunks_exact(4).map(|p| p[3]).collect(), w, h))
 }
 
@@ -1721,13 +1711,13 @@ impl Corner {
         let Some(art) = &self.art else { return };
         let f = self.player.frame(now_ms);
         let (r, c) = (f.row as usize, f.col as usize);
-        let picked = art.frames.get(r).and_then(|row| row.get(c)).map(|img| (img, art.head.get(r).and_then(|h| h.get(c)).copied().flatten()));
+        let picked = art.image(r, c).map(|img| (img, art.head.get(r).and_then(|h| h.get(c)).copied().flatten()));
         // A row without frames should never be asked for; show the first idle frame, capless
-        let picked = picked.or_else(|| art.frames.first().and_then(|row| row.first()).map(|img| (img, None)));
+        let picked = picked.or_else(|| art.image(0, 0).map(|img| (img, None)));
         let Some((img, head)) = picked else { return };
         CATransaction::begin();
         CATransaction::setDisableActions(true);
-        unsafe { self.sprite.setContents(Some(image_obj(img))) };
+        unsafe { self.sprite.setContents(Some(image_obj(&img))) };
         match head.zip(self.hat) {
             Some((h, hat)) => {
                 let r = cap_rect(h, self.cell_pt, hat);

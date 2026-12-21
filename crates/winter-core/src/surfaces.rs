@@ -104,12 +104,28 @@ pub enum Contact {
 pub struct DisplayInfo {
     pub id: i64,
     pub rect: Rect,
+    /// A window whose top is this close to the top of the display has no visible snow line (its
+    /// top edge is under the menu bar), so flakes are not spawned above it at all
+    pub sky_band: f64,
 }
 
 impl DisplayInfo {
+    /// With the menu bar's height unknown, a guess that covers every menu bar: 60 points
     pub const fn new(id: i64, rect: Rect) -> Self {
-        Self { id, rect }
+        Self { id, rect, sky_band: 60.0 }
     }
+
+    /// The same display, with the height of what covers its top (the menu bar; 0 for none). Only a
+    /// window that starts inside that band, or right at its edge, counts as having a hidden top. A
+    /// window a little lower (a tiled window with a gap below the menu bar) shows its top edge, so
+    /// snow must fall on it.
+    pub fn with_top_inset(mut self, inset: f64) -> Self {
+        self.sky_band = inset.max(0.0) + Self::EDGE_SLACK;
+        self
+    }
+
+    /// How far below the menu bar a top edge may sit and still count as hidden
+    pub const EDGE_SLACK: f64 = 4.0;
 }
 
 /// What to do with the snow of a window that has left the screen.
@@ -173,9 +189,6 @@ impl SurfaceManager {
     pub const WINDOW_PILE_MAX: f64 = 16.0;
     pub const GROUND_PILE_MAX: f64 = 34.0;
     pub const DOCK_PILE_MAX: f64 = 18.0;
-    /// A window whose top is this close to the top of its display has no visible snow line,
-    /// so flakes are not spawned above it at all.
-    const SKY_BLOCK_BAND: f64 = 60.0;
 
     pub fn ground_id(display: i64) -> i64 {
         -1000 - display
@@ -742,7 +755,7 @@ impl SurfaceManager {
             }
             let sr = s.rect;
             for (di, d) in self.displays.iter().enumerate() {
-                if sr.max_y() >= d.rect.max_y() - Self::SKY_BLOCK_BAND
+                if sr.max_y() >= d.rect.max_y() - d.sky_band
                     && sr.min_y < d.rect.max_y()
                     && sr.max_x() > d.rect.min_x
                     && sr.min_x < d.rect.max_x()

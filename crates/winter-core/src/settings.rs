@@ -367,7 +367,6 @@ impl Theme {
             Theme::ChristmasEve => {
                 s.weather = SnowPreset::Gentle;
                 s.lights = LightMode::Warm;
-                s.frost = 0.6;
                 s.flyover_gap = 1200.0;
                 s.events = true;
             }
@@ -387,7 +386,6 @@ impl Theme {
                 s.density = 0.8;
                 s.fall_speed = 0.8;
                 s.wind = 0.6;
-                s.frost = 1.0;
                 s.events = true;
                 s.trail = TrailStyle::Gold;
                 s.trail_intensity = 0.6;

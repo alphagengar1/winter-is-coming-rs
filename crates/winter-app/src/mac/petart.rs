@@ -2,6 +2,7 @@
 //! it into one `CGImage` per animation frame, plus where the frames are drawn in and where each
 //! head top is (for the hat), plus hats as images.
 
+use std::cell::RefCell;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 
@@ -25,15 +26,91 @@ pub struct PetInfo {
 /// A pet's frames, ready to draw
 pub struct PetArt {
     pub info: PetInfo,
-    /// frames[row][col] for the 9 rows of `Row::ALL`, `Row::durations_ms().len()` frames each. The
-    /// pet never moves sideways, so the `RunRight` and `RunLeft` rows are not decoded (to save
-    /// memory): `frames[1]` and `frames[2]` (and `head[1]`, `head[2]`) are empty lists.
-    pub frames: Vec<Vec<CFRetained<CGImage>>>,
+    /// frames[row][col] for the 9 rows of `Row::ALL`, `Row::durations_ms().len()` frames each, kept
+    /// packed (see [`pack`]): a frame is unpacked into an image only while it is the one on screen,
+    /// so the art costs a few hundred KB instead of two full copies of every frame. The pet never
+    /// moves sideways, so the `RunRight` and `RunLeft` rows are not decoded: `frames[1]` and
+    /// `frames[2]` (and `head[1]`, `head[2]`) are empty lists.
+    frames: Vec<Vec<Vec<u8>>>,
+    /// The frame last asked for, so asking again for the frame on screen costs nothing
+    last: RefCell<Option<((usize, usize), CFRetained<CGImage>)>>,
     /// The part of a cell anything is ever drawn in, over all frames, as fractions of the cell:
     /// (x, y from the top, w, h)
     pub bbox: (f32, f32, f32, f32),
     /// Per frame: the head top as fractions of the cell (x centre, y from the top); None = no cap
     pub head: Vec<Vec<Option<(f32, f32)>>>,
+}
+
+impl PetArt {
+    /// Frame `col` of row `row` as tight premultiplied RGBA8, row 0 at the top: (pixels, width, height)
+    pub fn pixels(&self, row: usize, col: usize) -> Option<(Vec<u8>, usize, usize)> {
+        let (w, h) = (CELL_W as usize, CELL_H as usize);
+        Some((unpack(self.frames.get(row)?.get(col)?, w * h * 4)?, w, h))
+    }
+
+    /// Frame `col` of row `row` as an image. Only the last one made is kept.
+    pub fn image(&self, row: usize, col: usize) -> Option<CFRetained<CGImage>> {
+        if let Some((key, img)) = &*self.last.borrow() {
+            if *key == (row, col) {
+                return Some(img.clone());
+            }
+        }
+        let (rgba, w, h) = self.pixels(row, col)?;
+        let img = image_from(&rgba, w, h)?;
+        *self.last.borrow_mut() = Some(((row, col), img.clone()));
+        Some(img)
+    }
+}
+
+/// Run-length pack tight RGBA8: each run is a little-endian u16 count (1..=65535) then the pixel.
+/// Pet art is flat colour with thin smooth edges, so a 160 KB frame packs to a few KB.
+fn pack(rgba: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut px = rgba.chunks_exact(4);
+    let Some(mut cur) = px.next() else { return out };
+    let mut n: u16 = 1;
+    for p in px {
+        if p == cur && n < u16::MAX {
+            n += 1;
+        } else {
+            out.extend_from_slice(&n.to_le_bytes());
+            out.extend_from_slice(cur);
+            (cur, n) = (p, 1);
+        }
+    }
+    out.extend_from_slice(&n.to_le_bytes());
+    out.extend_from_slice(cur);
+    out.shrink_to_fit();
+    out
+}
+
+/// Undo [`pack`]; None unless it unpacks to exactly `len` bytes
+fn unpack(packed: &[u8], len: usize) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(len);
+    for run in packed.chunks_exact(6) {
+        let n = u16::from_le_bytes([run[0], run[1]]) as usize;
+        if out.len() + n * 4 > len {
+            return None;
+        }
+        for _ in 0..n {
+            out.extend_from_slice(&run[2..6]);
+        }
+    }
+    (out.len() == len && packed.len() % 6 == 0).then_some(out)
+}
+
+/// An image of tight premultiplied RGBA8, row 0 at the top (the image has its own copy)
+fn image_from(rgba: &[u8], w: usize, h: usize) -> Option<CFRetained<CGImage>> {
+    let ctx = bitmap_context(w, h)?;
+    let data = CGBitmapContextGetData(Some(&ctx)) as *mut u8;
+    let stride = CGBitmapContextGetBytesPerRow(Some(&ctx));
+    if data.is_null() || stride < w * 4 || rgba.len() != w * h * 4 {
+        return None;
+    }
+    for y in 0..h {
+        unsafe { std::ptr::copy_nonoverlapping(rgba.as_ptr().add(y * w * 4), data.add(y * stride), w * 4) };
+    }
+    CGBitmapContextCreateImage(Some(&ctx))
 }
 
 // kCGImageAlphaPremultipliedLast: RGBA bytes in memory, colour already multiplied by alpha
@@ -162,7 +239,7 @@ pub fn load(info: &PetInfo) -> Option<PetArt> {
                 (bx0, by0, bx1, by1) = (bx0.min(x0), by0.min(y0), bx1.max(x1), by1.max(y1));
             }
             heads.push(head_top(&rgba, CELL_W, CELL_H).map(|(x, y)| (x / cw as f32, y as f32 / ch as f32)));
-            images.push(CGBitmapContextCreateImage(Some(&ctx))?);
+            images.push(pack(&rgba));
         }
         frames.push(images);
         head.push(heads);
@@ -175,7 +252,7 @@ pub fn load(info: &PetInfo) -> Option<PetArt> {
     } else {
         (0.0, 0.0, 1.0, 1.0)
     };
-    Some(PetArt { info: info.clone(), frames, bbox, head })
+    Some(PetArt { info: info.clone(), frames, last: RefCell::new(None), bbox, head })
 }
 
 /// A hat for the pet's head, ready to draw. Every number is in points at pet size 96; the corner
@@ -260,6 +337,54 @@ mod tests {
         assert!(art.head[0][0].is_some(), "idle frame 0 has a head");
         let (x, y, w, h) = art.bbox;
         assert!(w < 0.9 && h < 0.9 && x >= 0.0 && y >= 0.0, "Clawd fills only part of the cell: {:?}", art.bbox);
+    }
+
+    #[test]
+    fn packing_round_trips() {
+        // Runs of every kind: single pixels, a long run past one u16 count, and a change at the end
+        let mut rgba = Vec::new();
+        for i in 0..70_000u32 {
+            rgba.extend_from_slice(&[7, 7, 7, 255]);
+            if i == 3 {
+                rgba.extend_from_slice(&[1, 2, 3, 4]);
+            }
+        }
+        rgba.extend_from_slice(&[9, 9, 9, 9]);
+        let packed = pack(&rgba);
+        assert!(packed.len() < 100, "long runs pack small: {} bytes", packed.len());
+        assert_eq!(unpack(&packed, rgba.len()).as_deref(), Some(&rgba[..]));
+        assert!(unpack(&packed, rgba.len() - 4).is_none(), "a wrong length is refused");
+        assert!(unpack(&packed[..packed.len() - 1], rgba.len()).is_none(), "a cut-off run is refused");
+        assert_eq!(pack(&[]), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn the_fetched_clawd_packs_small_and_unpacks_the_same() {
+        let Some(dir) = fetched_dir() else { return };
+        let art = load(&PetInfo { id: "clawd".into(), name: "Clawd".into(), dir: dir.clone() }).unwrap();
+        let packed: usize = art.frames.iter().flatten().map(Vec::len).sum();
+        let count = art.frames.iter().map(Vec::len).sum::<usize>();
+        let full = count * CELL_W as usize * CELL_H as usize * 4;
+        eprintln!("{count} frames: {packed} bytes packed, {full} unpacked");
+        assert!(packed * 10 < full, "packed {packed} of {full}");
+        // A frame unpacks to exactly the cell cut from the sheet
+        let sheet = decode(&dir.join("spritesheet.webp")).unwrap();
+        let (sw, sh) = (CGImage::width(Some(&sheet)), CGImage::height(Some(&sheet)));
+        let (cw, ch) = (CELL_W as usize, CELL_H as usize);
+        let (r, c) = (3usize, 2usize);
+        let ctx = bitmap_context(cw, ch).unwrap();
+        let dest = CGRect::new(CGPoint::new(-((c * cw) as f64), -((sh - (r + 1) * ch) as f64)), CGSize::new(sw as f64, sh as f64));
+        CGContext::draw_image(Some(&ctx), dest, Some(&sheet));
+        let want = tight_pixels(&ctx, cw, ch).unwrap();
+        let (got, w, h) = art.pixels(r, c).unwrap();
+        assert_eq!((w, h), (cw, ch));
+        assert!(got == want, "frame ({r}, {c}) differs from the sheet");
+        // The image is that size, and asking twice gives the same image
+        let a = art.image(r, c).unwrap();
+        assert_eq!((CGImage::width(Some(&a)), CGImage::height(Some(&a))), (cw, ch));
+        let b = art.image(r, c).unwrap();
+        assert!(std::ptr::eq(&*a, &*b), "the frame on screen is not rebuilt");
+        assert!(art.image(1, 0).is_none() && art.pixels(99, 0).is_none(), "no frame, no image");
     }
 
     #[test]

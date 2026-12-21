@@ -289,7 +289,7 @@ mod tests {
     use winter_core::{DisplayInfo, WindowInfo};
 
     fn world() -> SurfaceManager {
-        SurfaceManager::new(&[DisplayInfo { id: 1, rect: Rect::new(0.0, 0.0, 600.0, 400.0) }], 7)
+        SurfaceManager::new(&[DisplayInfo::new(1, Rect::new(0.0, 0.0, 600.0, 400.0))], 7)
     }
 
     fn data(p: &PileSet) -> Vec<[u8; 4]> {

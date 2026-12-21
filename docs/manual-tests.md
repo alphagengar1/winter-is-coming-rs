@@ -218,6 +218,11 @@ so you do not have to wait for them.
 - [ ] The wire sags between pins and stirs slightly; more in a Snowstorm.
 - [ ] Light Brightness (Dim, Normal, Bright) and Light Density (Sparse, Normal, Dense) change at once. Off removes them at once.
 
+### Windows near the top of the screen
+
+- [ ] Tile a window so its top sits a little below the menu bar (a gap of about 10 points): in a Snowstorm its top edge shows snow within half a minute and a full pile in a few minutes, the same as a window lower down.
+- [ ] A window whose top is right under the menu bar gets no snow (its edge is hidden), and no flakes pop in above it.
+
 ### Window frost
 
 - [ ] Heavy: within about two minutes of Gentle Snowfall, frost with a pale core and a thin blue edge is clearly visible in the bottom corners of windows that are sitting still. Faster in a Snowstorm.
@@ -265,7 +270,7 @@ Use Show an Event Now repeatedly; it cycles through them in this order.
 
 - [ ] ❄︎ menu → Preferences… (⌘,) opens the window; every slider, checkbox and popup changes the scene at once.
 - [ ] Quit and reopen: every choice is as you left it.
-- [ ] Apply each theme from the menu or the Preferences popup: Quiet Winter (light snow, no decorations), Christmas Eve (warm lights, frost, occasional Santa), Santa's Workshop (sleigh, festive trail, multicolored lights, frequent Santa, penguin), Winter Night (gentle drifting snow, heavy frost, golden trail), Winter Playground (thick snow that builds fast, hat, snow trail, penguin). Sound and performance choices stay as they were.
+- [ ] Apply each theme from the menu or the Preferences popup: Quiet Winter (light snow, no decorations), Christmas Eve (warm lights, occasional Santa), Santa's Workshop (sleigh, festive trail, multicolored lights, frequent Santa, penguin), Winter Night (gentle drifting snow, golden trail), Winter Playground (thick snow that builds fast, hat, snow trail, penguin). No theme turns window frost on; it is only set by hand. Sound and performance choices stay as they were.
 - [ ] After a theme, change any single setting: it sticks, and the rest of the theme stays.
 - [ ] Restore Defaults: back to plain snow, no sound.
 - [ ] Closing Preferences returns focus to the app you were in.
