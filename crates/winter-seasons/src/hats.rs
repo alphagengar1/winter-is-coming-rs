@@ -9,6 +9,7 @@ use winter_festive::art;
 use winter_festive::raster::{Canvas, Rgba};
 
 /// One hat
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hat {
     pub name: &'static str,
     /// `rows[0]` is the top row; each character picks a colour from `palette`, '.' is empty
@@ -148,36 +149,43 @@ pub const STRAW: Hat = Hat {
     dx: 0,
 };
 
-/// Rain: a yellow rain hat. A round crown over a brim that slopes down all round: short at the
-/// front (right), long at the back (left), where it runs down past the side of the head. The hat
-/// is shifted one pixel to the left so the crown stays over the middle of the head.
+/// Rain: a yellow rain hat, the fisherman's kind. A bell shape: a narrow crown with a seam down
+/// its middle, widening into a brim that slopes down all round. The front of the brim (right)
+/// ends two pixels past the head; the back (left) is a long flap that keeps sloping down beside
+/// the head, as far as the eyes. Only the top one of the four rows that overlap the head lies
+/// across it (the shaded underside of the brim); the other three are the flap, outside the head
+/// but for one shade pixel on its edge. The hat is shifted one pixel to the left so the crown
+/// stays over the middle of the head.
 #[rustfmt::skip]
 pub const RAIN: Hat = Hat {
     name: "Rain hat",
     rows: &[
-        ".......yyyyy.....",
-        ".....yhhyyyyyo...",
-        "....yhyyyyyyyoo..",
-        "....yyyyyyyyyoo..",
-        "...hhhhhhyyyyyyo.",
-        ".hhyyooooooooooyo",
-        "yyyo.............",
+        ".......hyyyo.....",
+        "......hyyoyyo....",
+        ".....hhyyoyyyo...",
+        ".....hyyyoyyyo...",
+        "....hhhhyyyyyyo..",
+        "...hyyyyyyyyyyyyo",
+        "..hyyoooooooooyyo",
+        ".hyyo............",
+        "hyyo.............",
+        "yoo..............",
     ],
     palette: &[
         ('y', [0.99, 0.80, 0.18]),
         ('h', [1.00, 0.93, 0.55]),
         ('o', [0.86, 0.61, 0.10]),
     ],
-    sit: 2,
+    sit: 4,
     dx: -1,
 };
 
-/// Confetti: a party cone with slanted stripes and a pompom on its tip.
+/// Confetti: a party cone with slanted stripes and a round pompom on its tip.
 #[rustfmt::skip]
 pub const PARTY: Hat = Hat {
     name: "Party cone",
     rows: &[
-        "....p....",
+        "...hpq...",
         "...ppq...",
         "....a....",
         "...aaB...",
@@ -194,6 +202,7 @@ pub const PARTY: Hat = Hat {
         ('b', [0.99, 0.82, 0.30]),
         ('B', [0.86, 0.64, 0.16]),
         ('p', [0.97, 0.45, 0.63]),
+        ('h', [1.00, 0.68, 0.80]),
         ('q', [0.82, 0.30, 0.48]),
     ],
     sit: 1,
@@ -258,24 +267,25 @@ pub const HEARTS: Hat = Hat {
 };
 
 /// New Year: a black top hat with a gold band. The black is a blue-grey charcoal with a paler top
-/// and left edge, so the hat still shows over a dark desktop.
+/// and left edge, and its shaded side is not quite black, so the hat still shows over a dark
+/// desktop. The brim is one pixel wider than the head on each side.
 #[rustfmt::skip]
 pub const TOP_HAT: Hat = Hat {
     name: "Top hat",
     rows: &[
-        "..hhhhhhd..",
-        "..hkkkkkd..",
-        "..hkkkkkd..",
-        "..hkkkkkd..",
-        "..hkkkkkd..",
-        "..gggggGG..",
-        "hhkkkkkkkkd",
-        ".ddddddddd.",
+        "...hhhhhhd...",
+        "...hkkkkkd...",
+        "...hkkkkkd...",
+        "...hkkkkkd...",
+        "...hkkkkkd...",
+        "...gggggGG...",
+        "hhhkkkkkkkkkd",
+        ".ddddddddddd.",
     ],
     palette: &[
         ('k', [0.25, 0.25, 0.33]),
         ('h', [0.44, 0.44, 0.56]),
-        ('d', [0.14, 0.14, 0.19]),
+        ('d', [0.18, 0.18, 0.25]),
         ('g', GOLD),
         ('G', GOLD_SHADE),
     ],
@@ -284,7 +294,10 @@ pub const TOP_HAT: Hat = Hat {
 };
 
 /// Every hat, in the order of the seasons: winter, autumn, spring, summer, rain, confetti,
-/// Halloween, Valentine's Day, New Year
+/// Halloween, Valentine's Day, New Year.
+///
+/// The list of seasons in the design starts with "none", which has no hat, so winter is number 1
+/// there and number 0 here: a season's hat is at its place in the season list minus one.
 pub const ALL: [&Hat; 9] = [&SANTA, &ACORN, &FLOWERS, &STRAW, &RAIN, &PARTY, &WITCH, &HEARTS, &TOP_HAT];
 
 #[cfg(test)]
@@ -319,8 +332,19 @@ mod tests {
                 }
             }
             assert!(colours.len() >= 3, "{}: only {} colours", hat.name, colours.len());
+            for (i, &(k, _)) in hat.palette.iter().enumerate() {
+                // Drawing takes the first entry for a character, so a second one would never show
+                assert!(hat.palette[..i].iter().all(|&(other, _)| other != k), "{}: '{k}' is in the palette twice", hat.name);
+            }
             assert!(hat.sit >= 1 && (hat.sit as usize) < h, "{}: sit {} of {h} rows", hat.name, hat.sit);
             assert!(w <= 17 && h <= 13, "{}: {w} x {h} is too big", hat.name);
+        }
+    }
+
+    #[test]
+    fn every_hat_has_its_own_name() {
+        for (i, hat) in ALL.iter().enumerate() {
+            assert!(ALL[..i].iter().all(|other| other.name != hat.name), "two hats are called {}", hat.name);
         }
     }
 
