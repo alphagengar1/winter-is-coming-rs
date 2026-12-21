@@ -147,13 +147,16 @@ constant float RISE = 0.1;
 // from lump to lump
 constant float BED_BELOW = 0.5;
 constant float BED_LUMPS = 0.5;
-// Brightness: of the six stacks (back to front), of a piece's cut edge, from a piece's lower edge
-// to its upper edge, from piece to piece, and of pieces deep under the top
-constant float STACK_DIM[6] = { 0.66, 0.73, 0.80, 0.87, 0.94, 1.0 };
+// Shadow: how much of the bed's colour is mixed into the pieces of each of the six stacks (back to
+// front), and into pieces deep under the top. A piece in shadow takes the colour of the litter, so
+// pale pieces do not turn grey.
+constant float STACK_SHADOW[6] = { 0.45, 0.36, 0.27, 0.18, 0.09, 0.0 };
+constant float BURIED = 0.15;
+// Brightness: of a piece's cut edge, from a piece's lower edge to its upper edge, and from piece
+// to piece
 constant float EDGE_DARK = 0.62;
 constant float TOP_LIGHT = 0.18;
 constant float VARY = 0.3;
-constant float BURIED = 0.85;
 
 static uint scramble(uint x) {
     x ^= x >> 16; x *= 0x7feb352du;
@@ -204,8 +207,8 @@ static float4 pile_pieces(PileOut in, const device uchar4* data, constant ViewU&
     float pitch = lie * ROW_PITCH;
     float sunk = 0.5 * lie * SINK;              // how high the middle of a piece on the surface is
 
-    // The bed: litter in shadow under and between the pieces, up to a little below the top
-    // Its top is lumpy at the scale of a piece, so where it shows it is not a ruled line.
+    // The bed: litter in shadow under and between the pieces, up to a little below the top. Its top
+    // is lumpy at the scale of a piece, so where it shows it is not a ruled line.
     float lump_x = p.x / (len * 0.5) + float(in.seed >> 10 & 1023u);
     float lump = mix(part(scramble(uint(int(floor(lump_x))) + in.seed), 0), part(scramble(uint(int(floor(lump_x)) + 1) + in.seed), 0),
                      smoothstep(0.0, 1.0, fract(lump_x)));
@@ -261,11 +264,12 @@ static float4 pile_pieces(PileOut in, const device uchar4* data, constant ViewU&
             float4 t = float4(atlas.sample(smp, (r.xy + (float2(q.x, -q.y) + 0.5) * r.zw) / v.atlas, level(0.0)));
             if (t.a <= 0.0) continue;
             float3 tint = look.tint[((b2 >> 16) & 255u) % max(look.tints, 1u)].rgb;
-            float light = STACK_DIM[stack] * (1.0 - 0.5 * VARY + VARY * part(b2, 24));
+            float light = 1.0 - 0.5 * VARY + VARY * part(b2, 24);
             light *= 1.0 + TOP_LIGHT * clamp((up - cy) / (0.5 * lie * size), -1.0, 1.0);
             light *= mix(EDGE_DARK, 1.0, smoothstep(0.25, 0.95, t.a));
-            light *= mix(1.0, BURIED, smoothstep(lie, lie * 4.0, depth - cy));
-            col = float4(t.rgb * tint * light, t.a) + col * (1.0 - t.a);
+            float shadow = STACK_SHADOW[stack] + BURIED * smoothstep(lie, lie * 4.0, depth - cy);
+            float3 lit = mix(t.rgb * tint * light, look.bed.rgb * t.a, shadow);
+            col = float4(lit, t.a) + col * (1.0 - t.a);
         }
     }
     return col * (bottom * here.z);

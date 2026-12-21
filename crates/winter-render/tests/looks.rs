@@ -447,11 +447,8 @@ fn the_shader_block_is_the_same_size() {
     assert_eq!(size.div_ceil(16) * 16, std::mem::size_of::<PileUniforms>());
 }
 
-#[test]
-fn the_snow_slots_are_where_the_looks_tests_expect() {
-    // The made-up slots above (100 and up) must not collide with the built-in snow art
-    assert!(builtin::COUNT < 100);
-}
+// The made-up slots above (100 and up) do not collide with the built-in snow art
+const _: () = assert!(builtin::COUNT < 100);
 
 // MARK: The pile of pieces, drawn for real
 

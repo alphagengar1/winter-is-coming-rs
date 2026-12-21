@@ -234,7 +234,7 @@ pub fn push_loose(sink: &mut dyn SpriteSink, grains: &[Grain], view: Rect, look:
             size: g.size,
             rot: g.rot,
             // Loose bits tumble: they turn over a few times a second, each from its own start
-            phase: g.age * 7.0 + (mark >> 16) as f64 * (6.283 / 65536.0),
+            phase: g.age * 7.0 + (mark >> 16) as f64 * (std::f64::consts::TAU / 65536.0),
             variant: (mark % piece_look.variants.max(1) as u32) as u8,
             tint: (mark >> 8) as u8,
             alpha: g.opacity(),
