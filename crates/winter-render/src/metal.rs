@@ -1,7 +1,8 @@
 //! The Metal side: one [`Gpu`] for the whole app, one [`DisplayRenderer`] per display.
 //!
 //! Per frame and display: three draw calls (flakes behind piles, piles, everything else), one
-//! instance buffer write, pile rows only where a pile changed. Up to three frames in flight; if the
+//! instance buffer write, pile rows only where a pile changed. The pile draw fills its shape as
+//! smooth snow or, for the other seasons, with single pieces lying on it (a [`PileLook`]). Up to three frames in flight; if the
 //! GPU falls behind, a frame is skipped instead of blocking the main thread. Nothing allocates per
 //! frame once the buffers have grown to the scene's size.
 //!
@@ -30,7 +31,8 @@ use winter_core::{Flake, Grain, Rect, SurfaceManager};
 
 use crate::atlas::{Atlas, SlotRect};
 use crate::batch::SpriteBatch;
-use crate::particles::{push_flakes, push_powder, SnowTint};
+use crate::looks::{PileLook, PileUniforms, SeasonLook};
+use crate::particles::{push_flakes, push_loose, push_pieces, push_powder, SnowTint};
 use crate::piles::{PileInstance, PileSet, SLOTS};
 use crate::sprite::{layer, Sprite, SpriteSink};
 use crate::textures::register_builtin;
@@ -283,6 +285,8 @@ pub struct DisplayRenderer {
     piles: PileSet,
     piles_this_frame: bool,
     light: bool,
+    /// How the piles are filled: `None` is smooth snow, otherwise single pieces with this look
+    pile_look: Option<PileLook>,
     /// Something changed that a submitted frame has not shown yet
     dirty: bool,
     /// The last submitted frame had content on it
@@ -316,6 +320,7 @@ impl DisplayRenderer {
             piles: PileSet::new(),
             piles_this_frame: false,
             light: false,
+            pile_look: None,
             dirty: true,
             showing: false,
             idle_frames: 0,
@@ -434,13 +439,39 @@ impl Frame<'_> {
         push_powder(&mut self.r.batch, grains, v, SnowTint::for_background(light_background));
     }
 
+    /// A season's falling pieces for this display, drawn with its look
+    pub fn pieces(&mut self, flakes: &[Flake], look: &SeasonLook, light_background: bool) {
+        let v = self.r.view;
+        push_pieces(&mut self.r.batch, flakes, v, look, light_background);
+    }
+
+    /// A season's loose bits: what is knocked off a pile, splash droplets and the cursor trail
+    /// (shared by all displays; culled to this one)
+    pub fn loose(&mut self, grains: &[Grain], look: &SeasonLook, light_background: bool) {
+        let v = self.r.view;
+        push_loose(&mut self.r.batch, grains, v, look, light_background);
+    }
+
     /// Every pile that reaches into this display. Only piles whose snow changed are re-encoded.
     pub fn piles(&mut self, surfaces: &SurfaceManager, light_background: bool) {
+        self.piles_filled(surfaces, light_background, None);
+    }
+
+    /// The same piles, drawn as heaps of single pieces with `look` instead of as smooth snow
+    pub fn piles_as(&mut self, surfaces: &SurfaceManager, light_background: bool, look: &PileLook) {
+        self.piles_filled(surfaces, light_background, Some(*look));
+    }
+
+    fn piles_filled(&mut self, surfaces: &SurfaceManager, light_background: bool, look: Option<PileLook>) {
         let r = &mut *self.r;
         r.piles.plan(surfaces, r.view);
         r.piles_this_frame = true;
         if light_background != r.light {
             r.light = light_background;
+            r.dirty = true;
+        }
+        if look != r.pile_look {
+            r.pile_look = look;
             r.dirty = true;
         }
         r.dirty |= r.piles.changed();
@@ -640,8 +671,13 @@ impl DisplayRenderer {
         enc.setRenderPipelineState(&gpu.sprite_pso);
         draw_sprites(0, behind_piles);
         if p.draw_piles {
+            let fill = match &self.pile_look {
+                Some(look) => PileUniforms::pieces(look, self.light, gpu.atlas.slots()),
+                None => PileUniforms::SNOW,
+            };
             enc.setRenderPipelineState(&gpu.pile_pso);
             unsafe {
+                enc.setFragmentBytes_length_atIndex(NonNull::from(&fill).cast(), std::mem::size_of::<PileUniforms>(), 3);
                 enc.setVertexBuffer_offset_atIndex(f.piles.as_deref(), 0, 0);
                 enc.setFragmentBuffer_offset_atIndex(f.data.as_deref(), 0, 0);
                 enc.drawPrimitives_vertexStart_vertexCount_instanceCount_baseInstance(

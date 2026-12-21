@@ -3,9 +3,13 @@
 //! Swift draw order (zPosition): far and middle flakes 1–2, piles 5, powder 6, near flakes 7,
 //! sparkles and glows 19. Mapped onto the shared layers: bands 0 and 1 → [`layer::FAR_FLAKES`],
 //! powder → [`layer::MID_FLAKES`], band 2 → [`layer::NEAR_FLAKES`], trail sparkles → [`layer::FRONT`].
+//!
+//! Snow uses [`push_flakes`] and [`push_powder`]. Every other season uses [`push_pieces`] and
+//! [`push_loose`], which draw the same particles with that season's [`SeasonLook`].
 
 use crate::atlas::builtin;
-use crate::sprite::{layer, Sprite, SpriteSink};
+use crate::looks::{PieceLook, SeasonLook};
+use crate::sprite::{flags, layer, Sprite, SpriteSink};
 use crate::textures::SPRITE_SCALE;
 use winter_core::{Flake, Grain, PowderSystem, Rect};
 
@@ -96,6 +100,149 @@ pub fn push_powder(sink: &mut dyn SpriteSink, grains: &[Grain], view: Rect, tint
         let rgba = if golden { [255, 255, 255, alpha8(a)] } else { tint.with_alpha(a) };
         let l = if kind >= PowderSystem::SPARKLE_KIND { layer::FRONT } else { layer::MID_FLAKES };
         sink.push(Sprite { x: g.x as f32, y: g.y as f32, w: side as f32, h: side as f32, rot: g.rot as f32, tex, layer: l, _pad: 0, rgba });
+    }
+}
+
+/// One piece of a season, falling or thrown loose: where it is, how it moves and what it shows
+struct Piece {
+    x: f64,
+    y: f64,
+    vx: f64,
+    vy: f64,
+    size: f64,
+    rot: f64,
+    phase: f64,
+    variant: u8,
+    tint: u8,
+    alpha: f64,
+    layer: u8,
+}
+
+/// Narrowest a turning piece gets, as a share of its width: edge on, it is still a sliver
+const FLIP_MIN: f64 = 0.15;
+
+/// The sprite for one piece drawn with `look`, or nothing when it is off `view` or too faint to see
+#[inline(always)]
+fn piece_sprite(view: &Rect, look: &PieceLook, light: bool, p: Piece) -> Option<Sprite> {
+    let full = p.size * 2.0 * look.scale as f64;
+    let mut w = full;
+    let mut h = full * look.aspect as f64;
+    let mut rot = p.rot;
+    if look.flip > 0.0 {
+        // Turning over: the width shrinks to a sliver and comes back mirrored
+        let c = (p.phase * look.flip as f64).cos();
+        w *= if c.abs() < FLIP_MIN { FLIP_MIN.copysign(c) } else { c };
+    }
+    if look.align {
+        // The picture's up axis points the way the piece moves, and speed makes it longer
+        rot = (-p.vx).atan2(p.vy);
+        h += look.stretch as f64 * p.vx.hypot(p.vy);
+    }
+    if !visible(view, p.x, p.y, full.max(h) * 0.71) {
+        return None;
+    }
+    if p.alpha <= 0.002 {
+        return None;
+    }
+    let c = look.colour(p.tint, light);
+    Some(Sprite {
+        x: p.x as f32,
+        y: p.y as f32,
+        w: w as f32,
+        h: h as f32,
+        rot: rot as f32,
+        tex: look.slot(p.variant),
+        layer: p.layer,
+        _pad: if look.additive { flags::ADDITIVE } else { 0 },
+        rgba: [c[0], c[1], c[2], alpha8(p.alpha)],
+    })
+}
+
+/// Push every falling piece of a season that reaches into `view`. `light` picks the colours for a
+/// light desktop. Layers are the same as for snow: band 2 in front of the piles, the rest behind.
+pub fn push_pieces(sink: &mut dyn SpriteSink, flakes: &[Flake], view: Rect, look: &SeasonLook, light: bool) {
+    for f in flakes {
+        let piece = Piece {
+            x: f.x,
+            y: f.y,
+            vx: f.vx,
+            vy: f.vy,
+            size: f.size,
+            rot: f.rot,
+            phase: f.phase,
+            variant: f.variant,
+            tint: f.tint,
+            alpha: f.alpha * f.fade,
+            layer: if f.band >= 2 { layer::NEAR_FLAKES } else { layer::FAR_FLAKES },
+        };
+        if let Some(s) = piece_sprite(&view, &look.pieces[f.kind.min(3) as usize], light, piece) {
+            sink.push(s);
+        }
+    }
+}
+
+/// Splash droplets where a piece landed. Another part of the app adds `PowderSystem::SPLASH_KIND`
+/// with this value; the number is written out here so this file builds before that lands.
+const SPLASH_KIND: u8 = 5;
+
+/// A number that stays the same for a grain's whole life. Its place in the list does not (grains
+/// are swapped around as others die), so the colour and picture of a loose piece come from this.
+#[inline(always)]
+fn grain_mark(g: &Grain) -> u32 {
+    let bits = g.alpha.to_bits() ^ g.life.to_bits().rotate_left(21) ^ ((g.variant as u64) << 7);
+    ((bits ^ (bits >> 33)).wrapping_mul(0xff51_afd7_ed55_8ccd) >> 32) as u32
+}
+
+/// Push a season's loose bits that reach into `view`: what is knocked off a pile (kinds 0 and 1,
+/// drawn with `look.shed`, each in a colour and picture of its own so a shaken pile of leaves
+/// throws mixed leaves), splash droplets (kind 5, `look.splash`), and the golden cursor trail
+/// (kinds 2 to 4), which is drawn as [`push_powder`] draws it.
+pub fn push_loose(sink: &mut dyn SpriteSink, grains: &[Grain], view: Rect, look: &SeasonLook, light: bool) {
+    let snow = SnowTint::for_background(light);
+    for (i, g) in grains.iter().enumerate() {
+        let kind = g.kind;
+        if (PowderSystem::SPARKLE_KIND..=PowderSystem::GLOW_KIND).contains(&kind) {
+            // The trail, as in `push_powder`
+            let side = g.size * 2.0 * 1.6;
+            if !visible(&view, g.x, g.y, side * 0.71) {
+                continue;
+            }
+            let twinkle = if kind == PowderSystem::SPARKLE_KIND { 0.65 + 0.35 * (g.age * 34.0 + i as f64).sin() } else { 1.0 };
+            let a = g.opacity() * twinkle;
+            if a <= 0.002 {
+                continue;
+            }
+            let (tex, rgba) = match kind {
+                PowderSystem::SPARKLE_KIND => (builtin::SPARKLE, [255, 255, 255, alpha8(a)]),
+                PowderSystem::GLOW_KIND => (builtin::GLOW, [255, 255, 255, alpha8(a)]),
+                _ => (builtin::flake(3, g.variant), snow.with_alpha(a)),
+            };
+            sink.push(Sprite { x: g.x as f32, y: g.y as f32, w: side as f32, h: side as f32, rot: g.rot as f32, tex, layer: layer::FRONT, _pad: 0, rgba });
+            continue;
+        }
+        let piece_look = match kind {
+            PowderSystem::POWDER_KIND | PowderSystem::FRAGMENT_KIND => &look.shed,
+            SPLASH_KIND => &look.splash,
+            _ => continue,
+        };
+        let mark = grain_mark(g);
+        let piece = Piece {
+            x: g.x,
+            y: g.y,
+            vx: g.vx,
+            vy: g.vy,
+            size: g.size,
+            rot: g.rot,
+            // Loose bits tumble: they turn over a few times a second, each from its own start
+            phase: g.age * 7.0 + (mark >> 16) as f64 * (6.283 / 65536.0),
+            variant: (mark % piece_look.variants.max(1) as u32) as u8,
+            tint: (mark >> 8) as u8,
+            alpha: g.opacity(),
+            layer: layer::MID_FLAKES,
+        };
+        if let Some(s) = piece_sprite(&view, piece_look, light, piece) {
+            sink.push(s);
+        }
     }
 }
 
