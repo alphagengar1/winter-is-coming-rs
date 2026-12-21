@@ -201,6 +201,8 @@ pub fn simulate(scene: &Scene) -> SnowModel {
     m.track_dock = scene.dock.is_some();
     m.cursor_script = scene.cursor;
     m.apply(&scene.settings);
+    // A season with fireflies is pictured at night, two and a half minutes in, so they are out
+    m.set_night(m.has_fireflies());
     let steps = (scene.seconds / SnowModel::STEP_DT).round() as u64;
     for _ in 0..steps {
         m.advance(SnowModel::STEP_DT, &mut host, None);
@@ -392,6 +394,10 @@ mod metal {
             let play = play_art.get_or_insert_with(|| PlayArt::register(&mut f));
             let look = winter_seasons::look(model.season(), &mut f);
             crate::mac::scene::draw_falling(&mut f, model, DISPLAY_ID, look.as_ref(), light);
+            if model.has_fireflies() {
+                let flies = winter_seasons::firefly_look(&mut f);
+                crate::mac::scene::draw_fireflies(&mut f, model, DISPLAY_ID, &flies, light);
+            }
             festive.draw_scene(&mut f, &model.festive, &view(scene, model));
             if let Some(d) = model.display_mut(DISPLAY_ID) {
                 if d.play.is_active() {
