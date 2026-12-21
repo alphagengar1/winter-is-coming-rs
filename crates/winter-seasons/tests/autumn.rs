@@ -342,3 +342,24 @@ fn cost_of_the_look() {
     }
     println!("first call (draws the pictures) {first:?}; each call after it {:?}", start.elapsed() / 1000);
 }
+
+/// For the notes: how fast the heaps grow at the middle setting, and how many leaves are in the air
+/// with a window and the Dock in the way.
+/// `cargo test -p winter-seasons --test autumn pace -- --nocapture --ignored`
+#[test]
+#[ignore = "a measurement, not a check"]
+fn pace_of_the_heaps() {
+    let mut w = World::new(AUTUMN, 13);
+    w.populate();
+    for minute in 1..=40 {
+        let (mut count, mut steps) = (0.0, 0.0);
+        w.run_each(60.0, |w| {
+            count += w.flakes.count() as f64;
+            steps += 1.0;
+        });
+        if minute <= 5 || minute % 5 == 0 {
+            let (g, wi, d) = (tallest(w.ground()), tallest(w.window()), tallest(w.dock()));
+            println!("minute {minute}: {:.0} in the air; ground {g:.1}, window {wi:.1}, Dock {d:.1} points high", count / steps);
+        }
+    }
+}

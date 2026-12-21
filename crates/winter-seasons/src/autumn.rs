@@ -33,7 +33,8 @@ static LEAVES: [PieceSpec; 3] = [
         terminal: [60.0, 95.0],
         // How fast it gives in to the air: high, so a gust carries it off at once
         response: 3.2,
-        // Speed of the weave from side to side. With `sway_freq` this makes each swing 25 to 80 pixels wide.
+        // Speed of the weave from side to side. With `sway_freq` this makes each swing about 50 to
+        // 160 pixels from one side to the other, before the breeze is counted.
         sway: [60.0, 120.0],
         // How quickly it swings: one weave there and back takes 2.6 to 4.2 seconds, each leaf its own
         sway_freq: [1.5, 2.4],
@@ -56,7 +57,7 @@ static LEAVES: [PieceSpec; 3] = [
         terminal: [55.0, 82.0],
         // Heavier, so it takes a moment longer to follow a gust
         response: 2.6,
-        // Wide, slow swings: 40 to 115 pixels, 3.3 to 5.2 seconds there and back
+        // Wide, slow swings: 85 to 230 pixels from side to side, 3.3 to 5.2 seconds there and back
         sway: [80.0, 140.0],
         sway_freq: [1.2, 1.9],
         // It all but stops sinking at the fastest part of each glide
@@ -90,8 +91,9 @@ static FALL: FallSpec = FallSpec {
     // A leaf that reaches a surface joins the heap there
     landing: Landing::Pile,
     // How much heap one leaf adds. At 4 a landed leaf adds a little more than one leaf's worth to
-    // the heap that is drawn, so heaps grow at about the pace the leaves arrive: a first layer on
-    // a window in a minute or two, a full heap in about ten.
+    // the heap that is drawn, so heaps grow at about the pace the leaves arrive. Measured at the
+    // middle setting: a first layer on a window in a minute or two and a full heap there in about
+    // ten; the ground, which heaps twice as high, takes about half an hour.
     area: 4.0,
     // Half of the far leaves pass in front of windows instead of landing on them. That is twice
     // the share snow has: leaves are few, and without this the air below a window's top is empty.
@@ -102,7 +104,8 @@ pub static SPEC: SeasonSpec = SeasonSpec {
     season: Season::Autumn,
     fall: Some(&FALL),
     // In order: about 100 leaves in the air over a bare 1440 x 900 screen, a third of gentle snow
-    // (with a couple of windows open, 60 to 70: what lands on a window leaves the air early);
+    // (measured with one window and the Dock in the way: about 85, because what lands on a window
+    // leaves the air early);
     // the fall speeds above as written; a steady breeze of 24 px/s; swirls of 24 px/s that push
     // neighbouring leaves different ways; gusts of up to 46 px/s that sweep across now and then;
     // and how much each landing adds to a heap.
@@ -162,16 +165,17 @@ pub fn look(sink: &mut dyn SpriteSink) -> Option<SeasonLook> {
             // A lying leaf is 15 points long
             piece: 15.0,
             // and half as high as it is long: it lies flat, seen from the side. Flat leaves also
-            // stack: a window's heap is three leaves deep, not one.
+            // stack: a full heap is two leaves deep on a window and four on the ground.
             squash: 0.5,
             // Nearly every place holds a leaf; the few gaps show the litter underneath
             cover: 0.95,
             tints: 8,
             dark: HEAP_DARK,
             light: HEAP_LIGHT,
-            // Dark brown litter between the leaves, nearly solid
-            bed_dark: [78, 46, 24, 240],
-            bed_light: [92, 56, 30, 240],
+            // Brown litter between the leaves, nearly solid. It is the brown of a leaf in shade, not
+            // darker: the gaps between leaves then read as more leaves, not as holes.
+            bed_dark: [124, 76, 36, 240],
+            bed_light: [134, 84, 40, 240],
         }),
     })
 }
@@ -182,7 +186,7 @@ pub fn look(sink: &mut dyn SpriteSink) -> Option<SeasonLook> {
 /// they are neither blurred nor thinned out
 const AIR_PX: u32 = 20;
 /// Leaves in a heap are smaller on screen and squashed, so they get smaller pictures. Three
-/// pictures of each size add 1,968 pixels to the atlas (the snow art alone is 65,536).
+/// pictures of each size add 1,968 pixels to the atlas: less than one 45 x 45 picture.
 const HEAP_PX: u32 = 16;
 
 /// Every leaf is designed in a square this many units across, tip up, stem down, inside the
