@@ -79,11 +79,16 @@ fn draw_cell(sheet: &mut Sheet, x0: usize, y0: usize, zoom: usize, hat: &Hat) {
     let (w, h) = hat.size();
     // The hat's bottom `sit` rows lie over the head's top rows; its middle is the head's middle plus `dx`
     let left = head_x as i32 + (HEAD_W as i32 - w as i32).div_euclid(2) + hat.dx as i32;
-    let top = HEAD_TOP + hat.sit as usize - h;
+    let top = HEAD_TOP as i32 + hat.sit as i32 - h as i32;
     for (r, row) in art_pixels(hat).iter().enumerate() {
         for (c, colour) in row.iter().enumerate() {
+            // A hat too big for its cell is cut at the cell's edge, not drawn over its neighbour
+            let (x, y) = (left + c as i32, top + r as i32);
+            if !(0..CELL_W as i32).contains(&x) || !(0..CELL_H as i32).contains(&y) {
+                continue;
+            }
             if let Some(rgb) = colour {
-                sheet.fill(x0 + (left + c as i32) as usize * zoom, y0 + (top + r) * zoom, zoom, zoom, *rgb);
+                sheet.fill(x0 + x as usize * zoom, y0 + y as usize * zoom, zoom, zoom, *rgb);
             }
         }
     }
