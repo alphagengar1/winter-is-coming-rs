@@ -46,8 +46,6 @@ fn glow_picture() -> Vec<u8> {
 ///
 /// Over a dark desktop a fly is warm yellow-green light with a paler hot middle. Over a light
 /// desktop it is a small olive-amber body in a soft yellow halo.
-// Nothing outside this file uses it until the crate's front page hands it on.
-#[allow(dead_code)]
 pub fn firefly_look(sink: &mut dyn SpriteSink) -> FireflyLook {
     let glow = sink.atlas_slot("summer.glow", GLOW_SIDE, GLOW_SIDE, &glow_picture());
     FireflyLook {

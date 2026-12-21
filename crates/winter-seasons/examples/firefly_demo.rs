@@ -35,15 +35,6 @@ fn main() {
     }
 }
 
-// The summer file is built into this example as it stands: the crate does not hand
-// `firefly_look` on to the outside yet. Once it does, use `winter_seasons::firefly_look`.
-#[cfg(target_os = "macos")]
-use winter_seasons::SeasonSpec;
-#[cfg(target_os = "macos")]
-#[allow(dead_code)]
-#[path = "../src/summer.rs"]
-mod summer;
-
 #[cfg(target_os = "macos")]
 mod demo {
     use std::path::Path;
@@ -195,7 +186,7 @@ mod demo {
         // The first frame only puts the glow picture into the atlas
         let look = {
             let mut f = r.begin(&mut gpu);
-            let look = crate::summer::firefly_look(&mut f);
+            let look = winter_seasons::firefly_look(&mut f);
             f.finish_image().ok_or("the first frame was not drawn")?;
             look
         };

@@ -23,6 +23,9 @@ mod spring;
 mod summer;
 mod valentines;
 
+/// How summer's fireflies are drawn, and the side of their glow picture in pixels
+pub use summer::{firefly_look, GLOW_SIDE};
+
 /// A season's numbers
 #[derive(Debug)]
 pub struct SeasonSpec {
