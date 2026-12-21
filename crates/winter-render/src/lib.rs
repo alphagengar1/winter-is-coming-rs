@@ -10,6 +10,7 @@ pub mod sprite;
 pub mod textures;
 pub mod particles;
 pub mod piles;
+pub mod looks;
 pub mod png;
 
 #[cfg(target_os = "macos")]
@@ -19,4 +20,5 @@ pub use metal::{DisplayRenderer, Frame, FrameStats, Gpu, Image};
 
 pub use atlas::{builtin, Atlas, SlotRect, NO_SLOT};
 pub use batch::SpriteBatch;
+pub use looks::{PieceLook, PileLook, SeasonLook};
 pub use sprite::{flags, layer, RecordingSink, Sprite, SpriteSink};

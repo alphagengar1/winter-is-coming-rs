@@ -6,6 +6,9 @@
 //! soft shading toward the base, a faint grain and a thin cool halo. A pile whose `SnowField::version()`
 //! has not changed is not re-encoded.
 //!
+//! Other seasons use the same quads and the same rows. Only the shader's fill differs: it lays single
+//! pieces (leaves, petals, confetti) on the shape instead of a smooth drift (see `PileLook`).
+//!
 //! The rows live in per-frame GPU buffers (one per frame in flight). Each pile remembers which version
 //! it last wrote into each of those buffers, so a change is written once per buffer and never while the
 //! GPU may still read it.
@@ -34,7 +37,16 @@ pub struct PileInstance {
     /// First texel of this pile's row in the data buffer
     pub offset: u32,
     pub texels: u32,
-    pub _pad: [u32; 2],
+    /// A number of the pile's own, the same for as long as its surface lives. A pile of pieces
+    /// arranges them from it, so two piles do not show the same arrangement. Snow does not use it.
+    pub seed: u32,
+    pub _pad: u32,
+}
+
+/// The pile's own number, from its surface id
+fn seed_of(id: i64) -> u32 {
+    let h = (id as u64).wrapping_add(0x9e37_79b9_7f4a_7c15).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    (h ^ (h >> 31)) as u32
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -164,7 +176,8 @@ impl PileSet {
                 h: SPRITE_H,
                 offset: u32::MAX,
                 texels,
-                _pad: [0; 2],
+                seed: seed_of(s.id),
+                _pad: 0,
             });
         });
         self.entries.retain(|e| e.stamp == stamp);
