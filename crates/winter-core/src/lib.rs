@@ -15,6 +15,7 @@ pub mod atmosphere;
 pub mod bells;
 pub mod companion;
 pub mod fall;
+pub mod fireflies;
 pub mod flakes;
 pub mod geometry;
 pub mod kinematics;
@@ -32,6 +33,7 @@ pub use atmosphere::{lights, AtmosEvent, EventDirector, Happening, Wanderer, Wan
 pub use bells::{synth, BellEvent, BellSequencer};
 pub use companion::{CursorCompanion, CursorPreset};
 pub use fall::{FallSpec, Landing, PieceSpec};
+pub use fireflies::{Firefly, FireflySystem};
 pub use flakes::{Flake, FlakeEnvironment, FlakeKind, FlakeSystem};
 pub use geometry::{Rect, WindowInfo};
 pub use kinematics::{ShedResult, WindowKinematics};

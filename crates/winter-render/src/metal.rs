@@ -452,6 +452,13 @@ impl Frame<'_> {
         push_loose(&mut self.r.batch, grains, v, look, light_background);
     }
 
+    /// Fireflies for this display (summer nights), drawn with their look. Only flies that glow are
+    /// drawn. Over a dark desktop their light is added; over a light one they are drawn normally.
+    pub fn fireflies(&mut self, flies: &[winter_core::Firefly], look: &crate::looks::FireflyLook, light_background: bool) {
+        let v = self.r.view;
+        crate::particles::push_fireflies(&mut self.r.batch, flies, v, look, light_background);
+    }
+
     /// Every pile that reaches into this display. Only piles whose snow changed are re-encoded.
     pub fn piles(&mut self, surfaces: &SurfaceManager, light_background: bool) {
         self.piles_filled(surfaces, light_background, None);

@@ -66,6 +66,39 @@ pub struct SeasonLook {
     pub pile: Option<PileLook>,
 }
 
+/// One of the two round patches a firefly is drawn with: how wide, and its colour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlowPart {
+    /// Width = `Firefly::size` * 2 * scale
+    pub scale: f32,
+    /// Colour, and how strong it is at full `Firefly::glow` (the fourth number)
+    pub rgba: [u8; 4],
+}
+
+/// How fireflies are drawn (summer nights). Each fly that glows is two patches of one soft round
+/// picture: a wide one around it and a small one in its middle. Both get fainter as the fly's
+/// `glow` drops, and a fly at 0 is not drawn.
+///
+/// Over a dark desktop the two patches are light added to what is behind them: a glow and a hot
+/// middle. Added light barely shows over a light desktop, so there they are drawn normally: a soft
+/// halo and a darker body in it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FireflyLook {
+    /// Atlas slot of the soft round picture: white, strongest in the middle, nothing at its edge
+    pub glow: u16,
+    /// 0..1: how much of a patch's width follows `glow`. 0 keeps the full width always; with 0.4 a
+    /// fly that has just begun to light up is drawn at 0.6 of it and grows as it brightens.
+    pub swell: f32,
+    /// Dark desktop, added light: the glow around the fly
+    pub dark_glow: GlowPart,
+    /// Dark desktop, added light: the hot middle
+    pub dark_core: GlowPart,
+    /// Light desktop, drawn normally: the halo around the fly
+    pub light_halo: GlowPart,
+    /// Light desktop, drawn normally: the body in the middle
+    pub light_body: GlowPart,
+}
+
 impl PieceLook {
     /// The colour for `tint` over a light or a dark desktop
     #[inline(always)]
