@@ -103,6 +103,21 @@ fn themes_keep_sound_and_performance_choices() {
 }
 
 #[test]
+fn themes_keep_the_season_choices() {
+    // Themes only restyle winter: the season, the calendar switch, each season's tuning and the birthday stay
+    let mut s = AppSettings { season: Season::Autumn, season_follows_calendar: true, birthday_month: 3, birthday_day: 9, ..AppSettings::default() };
+    s.season_tuning.rain.amount = 1.6;
+    s.season_tuning.autumn.lights = true;
+    for theme in Theme::ALL {
+        let t = theme.apply(&s);
+        assert_eq!(t.season, Season::Autumn, "{}", theme.display_name());
+        assert!(t.season_follows_calendar);
+        assert_eq!(t.season_tuning, s.season_tuning);
+        assert_eq!((t.birthday_month, t.birthday_day), (3, 9));
+    }
+}
+
+#[test]
 fn themes_are_distinct_and_coherent() {
     let all: HashSet<Vec<u8>> = Theme::ALL.iter().map(|t| t.apply(&AppSettings::default()).encoded()).collect();
     assert_eq!(all.len(), Theme::ALL.len());

@@ -1,8 +1,9 @@
 //! Every user choice, persistence, and ready-made themes.
 
 use crate::companion::CursorPreset;
+use crate::season::{Season, SeasonTunings};
 use crate::weather::SnowPreset;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -12,16 +13,33 @@ pub enum LightMode {
     Off,
     Warm,
     Multi,
+    // The colours that go with the other seasons. They are never offered for winter and are not
+    // meant to be saved in the `lights` key.
+    /// Orange, purple and green
+    Harvest,
+    /// Pink, red and white
+    Hearts,
+    /// Gold and white
+    Gala,
+    /// Soft pink, white and pale green
+    Blossom,
 }
 
 impl LightMode {
+    /// The choices offered for winter's Christmas lights
     pub const ALL: [LightMode; 3] = [LightMode::Off, LightMode::Warm, LightMode::Multi];
+    /// The colours that belong to the other seasons
+    pub const SEASONAL: [LightMode; 4] = [LightMode::Harvest, LightMode::Hearts, LightMode::Gala, LightMode::Blossom];
 
     pub fn display_name(self) -> &'static str {
         match self {
             LightMode::Off => "Off",
             LightMode::Warm => "Warm White",
             LightMode::Multi => "Multicolored",
+            LightMode::Harvest => "Orange and Purple",
+            LightMode::Hearts => "Pink and Red",
+            LightMode::Gala => "Gold and White",
+            LightMode::Blossom => "Blossom",
         }
     }
 }
@@ -131,6 +149,27 @@ pub struct AppSettings {
     /// The pointer on the pet or the gauge turns them solid and they take clicks. Off: they let
     /// clicks through and stay see-through until something needs attention.
     pub claude_pet_hover: bool,
+
+    // Seasons. All of these are new keys: a file saved before seasons existed has none of them and
+    // loads as Winter, picked by hand.
+    /// The season showing now. Text this version does not know (a season added later) reads as Winter.
+    #[serde(deserialize_with = "season_or_default")]
+    pub season: Season,
+    /// The app sets `season` from the date. Picking a season by hand turns this off.
+    pub season_follows_calendar: bool,
+    /// The user's adjustments to each season other than winter
+    pub season_tuning: SeasonTunings,
+    /// Month (1...12) and day (1...31) of the user's birthday; 0 and 0 mean not set. On that day the
+    /// calendar gives Confetti.
+    pub birthday_month: i64,
+    pub birthday_day: i64,
+}
+
+/// Read a season, taking anything this version cannot read as the default instead of failing, so a
+/// file written by a newer version with a season added later keeps the rest of its settings.
+fn season_or_default<'de, D: Deserializer<'de>>(d: D) -> Result<Season, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
 }
 
 impl Default for AppSettings {
@@ -180,6 +219,11 @@ impl Default for AppSettings {
             claude_limits_open: false,
             claude_pet_hover: true,
             window_snow: true,
+            season: Season::Winter,
+            season_follows_calendar: false,
+            season_tuning: SeasonTunings::default(),
+            birthday_month: 0,
+            birthday_day: 0,
         }
     }
 }
@@ -213,7 +257,22 @@ impl AppSettings {
         s.frame_rate = if s.frame_rate <= 30 { 30 } else { 60 };
         s.particle_budget = c(s.particle_budget, 0.25, 1.0);
         s.claude_pet_size = c(s.claude_pet_size, 64.0, 160.0);
+        s.season_tuning = s.season_tuning.clamped();
+        if !(1..=12).contains(&s.birthday_month) || !(1..=31).contains(&s.birthday_day) {
+            // Not a date: the same as not set
+            s.birthday_month = 0;
+            s.birthday_day = 0;
+        }
         s
+    }
+
+    /// The birthday as (month, day), or `None` when it is not set; the form `Season::for_date` takes
+    pub fn birthday(&self) -> Option<(u32, u32)> {
+        if (1..=12).contains(&self.birthday_month) && (1..=31).contains(&self.birthday_day) {
+            Some((self.birthday_month as u32, self.birthday_day as u32))
+        } else {
+            None
+        }
     }
 
     // MARK: Persistence
@@ -290,6 +349,12 @@ impl Theme {
             pause_on_battery: old.pause_on_battery,
             pause_on_low_power: old.pause_on_low_power,
             respect_reduce_motion: old.respect_reduce_motion,
+            // Not part of a theme either: themes only restyle winter, so the season choices stay
+            season: old.season,
+            season_follows_calendar: old.season_follows_calendar,
+            season_tuning: old.season_tuning,
+            birthday_month: old.birthday_month,
+            birthday_day: old.birthday_day,
             ..AppSettings::default()
         };
         match self {
