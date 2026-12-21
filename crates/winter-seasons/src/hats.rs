@@ -149,34 +149,29 @@ pub const STRAW: Hat = Hat {
     dx: 0,
 };
 
-/// Rain: a yellow rain hat, the fisherman's kind. A bell shape: a narrow crown with a seam down
-/// its middle, widening into a brim that slopes down all round. The front of the brim (right)
-/// ends two pixels past the head; the back (left) is a long flap that keeps sloping down beside
-/// the head, as far as the eyes. Only the top one of the four rows that overlap the head lies
-/// across it (the shaded underside of the brim); the other three are the flap, outside the head
-/// but for one shade pixel on its edge. The hat is shifted one pixel to the left so the crown
-/// stays over the middle of the head.
+/// Rain: a yellow rain hat that sits on top of the head. A rounded crown with straight sides,
+/// shaded on its right, over a thin flat brim that goes all the way round, 17 pixels wide. The
+/// brim is longer at the back (left): it reaches six pixels past the crown there and four at the
+/// front. Only its shaded underside lies across the top of the head; nothing hangs over the face.
+/// The hat is shifted one pixel to the left so the crown stays over the middle of the head.
 #[rustfmt::skip]
 pub const RAIN: Hat = Hat {
     name: "Rain hat",
     rows: &[
         ".......hyyyo.....",
-        "......hyyoyyo....",
-        ".....hhyyoyyyo...",
-        ".....hyyyoyyyo...",
-        "....hhhhyyyyyyo..",
-        "...hyyyyyyyyyyyyo",
-        "..hyyoooooooooyyo",
-        ".hyyo............",
-        "hyyo.............",
-        "yoo..............",
+        "......hyyyyyo....",
+        "......hyyyyyo....",
+        "......hyyyyyo....",
+        ".hhhhhyyyyyyyyyo.",
+        "hyyyyyyyyyyyyyyyo",
+        "oooooooooooooooo.",
     ],
     palette: &[
         ('y', [0.99, 0.80, 0.18]),
         ('h', [1.00, 0.93, 0.55]),
         ('o', [0.86, 0.61, 0.10]),
     ],
-    sit: 4,
+    sit: 1,
     dx: -1,
 };
 
