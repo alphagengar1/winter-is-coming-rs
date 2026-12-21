@@ -74,6 +74,9 @@ pub struct Session {
     /// When `state()` last changed (or the session appeared), seconds. Unlike `updated`, events
     /// that leave the state as it was do not move it, so the tray keeps rows in place by it.
     pub since: f64,
+    /// Quiet because no event came for a long time, not because the user interrupted it: a long
+    /// silent step looks like this. Cleared by the next change of state.
+    pub silent: bool,
 }
 
 impl Session {
@@ -229,6 +232,7 @@ impl Sessions {
             tools: Vec::new(),
             seq: 1,
             since: now,
+            silent: false,
         });
         self.list.last_mut().expect("just pushed")
     }
@@ -262,6 +266,7 @@ impl Sessions {
             if before.is_some_and(|b| b != s.state()) {
                 s.seq += 1;
                 s.since = now;
+                s.silent = false;
             }
         }
         change
@@ -432,6 +437,7 @@ impl Sessions {
                 s.activity = SessionState::Quiet;
                 s.seq += 1;
                 s.since = now;
+                s.silent = true;
                 changed = true;
             }
         }

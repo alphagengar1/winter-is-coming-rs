@@ -279,6 +279,19 @@ Live check with the installed app (`Scripts/bundle.sh --install`), in a terminal
 - [ ] Press Control+Option+Command+Shift+W (or pick "Pet Wakes on Hover" in the ❄︎ menu): the pet turns solid for about 3 seconds and the menu item's check flips. With it off, move the pointer over the resting pet and gauge: they stay see-through and do not jump, and a click there reaches the window behind. Tray rows still take clicks.
 - [ ] With it off, let a session finish or ask for a permission: the pet and gauge turn solid and take clicks until they rest again. Press the keys again: hovering turns them solid as before. The choice survives a relaunch.
 
+### Keeping the Mac awake
+
+- [ ] Hover a row: "Awake" shows at the right end of its title line. Click it: it stays, filled yellow, and a small cup shows beside the pet's head while that session works.
+- [ ] While the cup shows, `pmset -g assertions | grep WinterIsComing` lists a `PreventUserIdleSystemSleep` line. Leave the Mac alone past its sleep time: the screen may turn off, the Mac does not sleep, and the session keeps going.
+- [ ] When the session finishes, the cup goes and the `pmset` line goes within a few seconds. "Awake" stays on its row; send another prompt and the cup comes back.
+- [ ] Interrupt a chosen session (Esc): the cup goes at once.
+- [ ] A chosen session that waits on a permission request keeps the cup for 10 minutes, then lets go; answering brings it back.
+- [ ] Click "Awake" again: it turns off and the cup goes. Quit the app while it holds: the `pmset` line is gone.
+- [ ] Plugged in, with the cup showing: close the lid for a minute. The session keeps going (a command that prints the time every second shows no gap), and `log show --last 5m --predicate 'eventMessage CONTAINS "setClamShellSleepDisable"'` shows `(0->2)` when the hold began.
+- [ ] Still closed, the session finishes: the Mac goes to sleep on its own.
+- [ ] On battery, with the cup showing: closing the lid sleeps as usual. Unplug while the lid hold is on: within about 5 seconds a closed lid sleeps again.
+- [ ] Force-quit the app while it holds the lid (`kill -9`), then start it again: `~/Library/Application Support/WinterIsComing/lid-hold` is gone and the kernel log shows `(2->0)`.
+
 ### Replying and the keyboard
 
 - [ ] With a terminal in front, hover a done row, click Reply, type a sentence, press Enter, and keep typing: the reply is sent, and the keys after Enter land in the terminal without a click. Repeat, but press Escape instead of Enter: the reply box closes and the next keys land in the terminal.

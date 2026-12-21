@@ -4,6 +4,7 @@
 //! Everything here is plain Rust and runs on any platform; the app supplies the cards, the menu and
 //! the jump to the session.
 
+pub mod awake;
 pub mod desktop;
 pub mod hooks;
 pub mod limits;

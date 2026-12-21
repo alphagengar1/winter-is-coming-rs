@@ -22,6 +22,7 @@ use winter_claude::{settings_file, Change, Decision, Host, PendingRequest, Serve
 use winter_core::AppSettings;
 use winter_festive::{StatusGlow, DONE_BLINK};
 
+use super::awake::{Hold, LidHold};
 use super::corner::Corner;
 use super::delegate::Delegate;
 use super::hotkeys::{self, HotKeys};
@@ -51,10 +52,12 @@ pub enum CardAction {
     Expand,
     /// Open or close the reply box of a tray row
     Reply,
+    /// Switch keeping the Mac awake for a tray row's session on or off
+    Awake,
 }
 
 impl CardAction {
-    const ALL: [CardAction; 8] = [
+    const ALL: [CardAction; 9] = [
         CardAction::Allow,
         CardAction::AlwaysAllow,
         CardAction::Deny,
@@ -63,16 +66,18 @@ impl CardAction {
         CardAction::Dismiss,
         CardAction::Expand,
         CardAction::Reply,
+        CardAction::Awake,
     ];
 
     pub fn tag(number: u64, a: CardAction) -> isize {
         let i = CardAction::ALL.iter().position(|x| *x == a).unwrap_or(5) as u64;
-        ((number << 3) | i) as isize
+        ((number << 4) | i) as isize
     }
 
+    /// A tag no button carries (an action number past the list) reads as Expand, which is harmless
     pub fn decode(tag: isize) -> (u64, CardAction) {
         let t = tag as u64;
-        (t >> 3, CardAction::ALL[(t & 7) as usize])
+        (t >> 4, CardAction::ALL.get((t & 15) as usize).copied().unwrap_or(CardAction::Expand))
     }
 }
 
@@ -279,6 +284,16 @@ pub struct Claude {
     expanded: HashSet<String>,
     /// The session whose row has its reply box open
     replying: Option<String>,
+    /// Sessions the user chose to keep the Mac awake for (their row's "Awake" switch is on). Kept
+    /// for this run of the app only, and dropped when the session ends.
+    awake: HashSet<String>,
+    /// The hold on idle sleep, taken while a chosen session needs it (`winter_claude::awake`)
+    hold: Hold,
+    /// The hold on sleep when the lid closes: with `hold`, but only on the power adapter
+    lid: LidHold,
+    /// The Mac runs on battery, as the app's power check last saw it. True until the first check,
+    /// so the lid is never held before the power source is known.
+    on_battery: bool,
     /// Per session, the `seq` an alert was last raised for
     alerted: HashMap<String, u64>,
     /// Per session, where its name is read from
@@ -372,6 +387,10 @@ impl Claude {
             next_row: ROW_BASE,
             expanded: HashSet::new(),
             replying: None,
+            awake: HashSet::new(),
+            hold: Hold::default(),
+            lid: LidHold::new(),
+            on_battery: true,
             alerted: HashMap::new(),
             titles: HashMap::new(),
             top: None,
@@ -514,6 +533,9 @@ impl Claude {
             server.stop();
         }
         self.requests.clear();
+        self.awake.clear();
+        self.hold.set(false);
+        self.lid.set(false);
         self.corner.set_tray_visible(false);
         self.corner.set_pet_visible(false);
         self.hot_keys.set(false);
@@ -727,7 +749,35 @@ impl Claude {
         if quieted || renamed {
             self.refresh();
         }
+        // Time alone can end a hold (a chosen session waited on the user for too long)
+        self.update_hold();
     }
+
+    /// Take or give back the hold on idle sleep, as the chosen sessions need it now, and show it
+    /// on the pet
+    fn update_hold(&mut self) {
+        let on = winter_claude::awake::hold(&self.sessions, &self.awake, self.now());
+        if on != self.hold.on() {
+            self.hold.set(on);
+            self.corner.set_awake(on);
+        }
+        self.lid.set(winter_claude::awake::lid_hold(on, self.on_battery));
+    }
+
+    /// The app's power check saw the Mac on battery or on the adapter
+    pub fn set_on_battery(&mut self, on_battery: bool) {
+        if on_battery != self.on_battery {
+            self.on_battery = on_battery;
+            self.update_hold();
+        }
+    }
+
+    /// At launch (the real app only, never a snapshot run): if an earlier run died while it kept
+    /// the lid from sleeping the Mac, give the system its normal setting back
+    pub fn recover_lid(&mut self) {
+        self.lid.recover();
+    }
+
 
     /// Read every session's name again from where it was found, without searching: the Claude
     /// app's record only when its file changed, the transcript only when it grew. True when a
@@ -861,6 +911,7 @@ impl Claude {
         self.alerted.retain(|k, _| sessions.get(k).is_some());
         self.titles.retain(|k, _| sessions.get(k).is_some());
         self.expanded.retain(|k| sessions.get(k).is_some());
+        self.awake.retain(|k| sessions.get(k).is_some());
         if self.replying.as_ref().is_some_and(|r| sessions.get(r).is_none()) {
             self.replying = None;
         }
@@ -897,6 +948,7 @@ impl Claude {
             let st = RowState {
                 expanded: self.expanded.contains(&row.session),
                 replying: self.replying.as_deref() == Some(row.session.as_str()),
+                awake: self.awake.contains(&row.session),
                 // The row view tracks the pointer itself
                 hovered: false,
             };
@@ -911,6 +963,7 @@ impl Claude {
 
         self.corner.set_pet_visible(pet);
         self.corner.set_needs_answer(needs_answer);
+        self.update_hold();
         if news {
             self.corner.wake();
         }
@@ -995,7 +1048,7 @@ impl Claude {
             CardAction::Deny => Decision::Deny,
             CardAction::InTerminal => Decision::Release,
             // Only the four request buttons carry a request id
-            CardAction::Open | CardAction::Dismiss | CardAction::Expand | CardAction::Reply => return,
+            CardAction::Open | CardAction::Dismiss | CardAction::Expand | CardAction::Reply | CardAction::Awake => return,
         };
         if let Some(server) = &self.server {
             server.answer(id, decision);
@@ -1042,6 +1095,11 @@ impl Claude {
                     // The box must exist before it can take the keys
                     self.refresh();
                     self.corner.focus_reply(n);
+                }
+            }
+            CardAction::Awake => {
+                if !self.awake.remove(&session) {
+                    self.awake.insert(session);
                 }
             }
             CardAction::Allow | CardAction::AlwaysAllow | CardAction::Deny | CardAction::InTerminal => {}

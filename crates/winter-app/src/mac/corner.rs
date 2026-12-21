@@ -177,6 +177,34 @@ fn badge_pixels(count: usize) -> (usize, usize, Vec<u8>) {
     (w, h, px)
 }
 
+// MARK: The awake mark, in pixel art
+
+/// The awake mark's fill: a warm yellow
+const AWAKE_FILL: [f64; 3] = [0.98, 0.82, 0.40];
+/// Steam pixels in `awake_pixels`, and the colour they are drawn in
+const PX_STEAM: u8 = 3;
+const AWAKE_STEAM: [u8; 3] = [250, 248, 244];
+/// The awake mark's size in art pixels
+const AWAKE_W: usize = 7;
+const AWAKE_H: usize = 7;
+
+/// The awake mark, a coffee cup with steam, as art pixels, row 0 at the top: (width, height,
+/// pixels), each `PX_CLEAR`, `PX_INK`, `PX_FILL` or `PX_STEAM`. Two wisps of steam over a cup with
+/// a handle on its right, in a one-pixel ink outline.
+fn awake_pixels() -> (usize, usize, Vec<u8>) {
+    const ROWS: [&str; AWAKE_H] = ["..w.w..", ".w.w...", "#####..", "#ooo###", "#ooo#.#", "#ooo###", ".###..."];
+    let mut px = Vec::with_capacity(AWAKE_W * AWAKE_H);
+    for row in ROWS {
+        px.extend(row.chars().map(|c| match c {
+            '#' => PX_INK,
+            'o' => PX_FILL,
+            'w' => PX_STEAM,
+            _ => PX_CLEAR,
+        }));
+    }
+    (AWAKE_W, AWAKE_H, px)
+}
+
 // MARK: The limits gauge, in pixel art
 
 /// Cells in one bar of the gauge: 10% each
@@ -314,6 +342,26 @@ fn head_corner(alpha: &[u8], w: usize, h: usize) -> Option<(usize, usize)> {
     Some((right + 1, top))
 }
 
+/// The top-left corner of the resting body, as `head_corner` finds the top-right: (left edge, top)
+/// in pixels.
+fn head_corner_left(alpha: &[u8], w: usize, h: usize) -> Option<(usize, usize)> {
+    let solid = |x: usize, y: usize| alpha[y * w + x] > 128;
+    let top = (0..h).find(|&y| (0..w).filter(|&x| solid(x, y)).count() >= 8)?;
+    let left = (top..(top + 4).min(h)).flat_map(|y| (0..w).filter(move |&x| solid(x, y))).min()?;
+    Some((left, top))
+}
+
+/// Where the awake mark sits, in cell points: about half over the head's top-left corner (`corner`,
+/// cell points), moved left to clear the cap on the resting frame, in whole points
+fn awake_rect(corner: (f64, f64), cap: Option<Rect>, px: f64) -> Rect {
+    let (w, h) = (AWAKE_W as f64 * px, AWAKE_H as f64 * px);
+    let mut x = corner.0 - w / 2.0;
+    if let Some(c) = cap {
+        x = x.min(c.x - w);
+    }
+    Rect { x: x.round(), y: (corner.1 - h / 2.0).round(), w, h }
+}
+
 /// Where the badge sits, in cell points: about half over the head's top-right corner (`corner`,
 /// cell points), its left edge placed for a one-digit badge (a wider "9+" grows to the right),
 /// kept clear of the cap on the resting frame, in whole points. `px` is one art pixel in points.
@@ -326,8 +374,8 @@ fn badge_rect(corner: (f64, f64), cap: Option<Rect>, px: f64, w_px: usize) -> Re
     Rect { x: x.round(), y: (corner.1 - h / 2.0).round(), w: w_px as f64 * px, h }
 }
 
-/// What the pet panel must hold, in cell points: the body over all frames, the cap on every head
-/// and the badge at its widest (`badge`), grown out to whole points. Its bottom edge is the feet
+/// What the pet panel must hold, in cell points: the body over all frames, the cap on every head,
+/// the badge at its widest (`badge`) and the awake mark (`awake`), grown out to whole points. Its bottom edge is the feet
 /// (the bottom of `bbox`). Rows without frames (the sideways runs are not loaded) are skipped.
 fn content_rect(
     bbox: (f32, f32, f32, f32),
@@ -335,10 +383,11 @@ fn content_rect(
     cell_pt: f64,
     cap: (f64, f64),
     badge: Option<Rect>,
+    awake: Option<Rect>,
 ) -> Rect {
     let body = bbox_rect(bbox, cell_pt);
     let mut r = body;
-    if let Some(b) = badge {
+    for b in [badge, awake].into_iter().flatten() {
         r = r.union(b);
     }
     for head in heads.iter().flatten().flatten() {
@@ -1069,6 +1118,11 @@ pub struct Corner {
     cap: Retained<CALayer>,
     cap_size: (f64, f64),
     badge: Retained<CALayer>,
+    /// The awake mark (a coffee cup), and whether it is shown
+    awake: Retained<CALayer>,
+    awake_on: bool,
+    /// The resting head's top-left corner (fractions of the cell), where the awake mark sits
+    rest_corner_left: Option<(f64, f64)>,
     /// The resting head's top-right corner (fractions of the cell), where the badge sits
     rest_corner: Option<(f64, f64)>,
     /// The badge's width in art pixels as last drawn
@@ -1164,7 +1218,10 @@ impl Corner {
         badge.setHidden(true);
         root.addSublayer(&sprite);
         root.addSublayer(&cap);
+        let awake = new_layer();
+        awake.setHidden(true);
         root.addSublayer(&badge);
+        root.addSublayer(&awake);
         let opts = NSTrackingAreaOptions::MouseEnteredAndExited | NSTrackingAreaOptions::ActiveAlways | NSTrackingAreaOptions::InVisibleRect;
         let owner: &AnyObject = &pet_view;
         let area = unsafe {
@@ -1223,6 +1280,9 @@ impl Corner {
             cap,
             cap_size,
             badge,
+            awake,
+            awake_on: false,
+            rest_corner_left: None,
             rest_corner: None,
             badge_w_px: BADGE_W1,
             art: None,
@@ -1289,6 +1349,7 @@ impl Corner {
         let rest = self.art.as_ref().and_then(rest_alpha);
         let frac = |x: usize, y: usize, w: usize, h: usize| (x as f64 / w as f64, y as f64 / h as f64);
         self.rest_corner = rest.as_ref().and_then(|(a, w, h)| head_corner(a, *w, *h).map(|(r, t)| frac(r, t, *w, *h)));
+        self.rest_corner_left = rest.as_ref().and_then(|(a, w, h)| head_corner_left(a, *w, *h).map(|(l, t)| frac(l, t, *w, *h)));
         self.rest_body = rest.as_ref().and_then(|(a, w, h)| {
             body_box(a, *w, *h).map(|(x0, y0, x1, y1)| {
                 let ((x0, y0), (x1, y1)) = (frac(x0, y0, *w, *h), frac(x1, y1, *w, *h));
@@ -1398,6 +1459,42 @@ impl Corner {
             }
         }
         CATransaction::commit();
+    }
+
+    /// Show or hide the awake mark (the app is holding the Mac awake for a session)
+    pub fn set_awake(&mut self, on: bool) {
+        if on == self.awake_on {
+            return;
+        }
+        self.awake_on = on;
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        self.awake.setHidden(!on);
+        if on {
+            self.draw_awake();
+        }
+        CATransaction::commit();
+    }
+
+    /// Draw the awake mark's bitmap and put it in place
+    fn draw_awake(&self) {
+        let (w, h, px) = awake_pixels();
+        let block = (self.art_px() * 4.0).ceil() as usize;
+        let art: Vec<[u8; 4]> = px
+            .iter()
+            .map(|p| match *p {
+                PX_INK => [BADGE_INK[0], BADGE_INK[1], BADGE_INK[2], 255],
+                PX_FILL => [to8(AWAKE_FILL[0]), to8(AWAKE_FILL[1]), to8(AWAKE_FILL[2]), 255],
+                PX_STEAM => [AWAKE_STEAM[0], AWAKE_STEAM[1], AWAKE_STEAM[2], 255],
+                _ => [0, 0, 0, 0],
+            })
+            .collect();
+        if let Some(img) = art_image(w, h, &art, block) {
+            unsafe { self.awake.setContents(Some(image_obj(&img))) };
+        }
+        if let Some(r) = self.awake_at() {
+            self.awake.setFrame(self.to_layer(r));
+        }
     }
 
     /// The frame timer fired
@@ -1577,11 +1674,20 @@ impl Corner {
         Some(badge_rect(corner, cap, self.art_px(), w_px))
     }
 
+    /// The awake mark's rect in cell points
+    fn awake_at(&self) -> Option<Rect> {
+        let a = self.art.as_ref()?;
+        let (fx, fy) = self.rest_corner_left?;
+        let corner = (fx * self.cell_pt, fy * cell_h(self.cell_pt));
+        let cap = a.head.first().and_then(|r| r.first()).copied().flatten().map(|h| cap_rect(h, self.cell_pt, self.cap_size));
+        Some(awake_rect(corner, cap, self.art_px()))
+    }
+
     /// The pet panel's content rect for the art and size held, with room for the widest badge
     fn compute_content(&self) -> Rect {
         let Some(a) = &self.art else { return self.content };
         let widest = badge_pixels(10).0;
-        content_rect(a.bbox, &a.head, self.cell_pt, self.cap_size, self.badge_at(widest))
+        content_rect(a.bbox, &a.head, self.cell_pt, self.cap_size, self.badge_at(widest), self.awake_at())
     }
 
     fn layout_pet_layers(&self) {
@@ -1598,6 +1704,10 @@ impl Corner {
         self.sprite.setFrame(self.to_layer(Rect { x: 0.0, y: 0.0, w: self.cell_pt, h: cell_h(self.cell_pt) }));
         if let Some(r) = self.badge_at(self.badge_w_px) {
             self.badge.setFrame(self.to_layer(r));
+        }
+        if self.awake_on {
+            // The art may have changed the scale, so the bitmap is redrawn too
+            self.draw_awake();
         }
         CATransaction::commit();
     }
@@ -2392,6 +2502,22 @@ pub fn snapshot(mtm: MainThreadMarker, prefix: &str) -> i32 {
             }
             c.set_badge(0, None);
 
+            // The awake mark with and without a badge
+            c.set_awake(true);
+            c.set_badge(1, Some(RowKind::Working));
+            if layer_png(&c.root, c.content.w, c.content.h, 4.0, &format!("{prefix}-awake.png")) {
+                ok += 1;
+            } else {
+                failed += 1;
+            }
+            c.set_badge(0, None);
+            if layer_png(&c.root, c.content.w, c.content.h, 4.0, &format!("{prefix}-awake-only.png")) {
+                ok += 1;
+            } else {
+                failed += 1;
+            }
+            c.set_awake(false);
+
             // The gauge beside the resting pet, at 4x like the badge: one bar per running limit.
             // Placed by hand: a snapshot orders no panel in.
             c.place_pet();
@@ -2546,18 +2672,72 @@ mod tests {
         let bbox = (0.25, 0.5, 0.5, 0.5); // x 24..72, y 52..104 at 96 pt
         // No heads: the body plus the badge at its top-right
         let badge = badge_rect((72.0, 52.0), None, 3.0, 11);
-        let r = content_rect(bbox, &[vec![], vec![None]], 96.0, (39.0, 21.0), Some(badge));
+        let r = content_rect(bbox, &[vec![], vec![None]], 96.0, (39.0, 21.0), Some(badge), None);
         assert_eq!(r.y + r.h, 104.0, "bottom edge is the feet");
         assert!(r.x <= 24.0 && r.x + r.w >= 72.0 && r.y <= 52.0);
         assert!(r.x + r.w >= badge.x + badge.w && r.y <= badge.y, "the widest badge fits: {r:?} {badge:?}");
         // A head at the left edge, high up: the cap widens and raises the content
         let heads = vec![vec![Some((0.25, 0.5))], vec![]];
-        let r = content_rect(bbox, &heads, 96.0, (39.0, 21.0), None);
+        let r = content_rect(bbox, &heads, 96.0, (39.0, 21.0), None, None);
         let cap = cap_rect((0.25, 0.5), 96.0, (39.0, 21.0));
         assert!(r.x <= cap.x && r.y <= cap.y, "{r:?} {cap:?}");
         assert_eq!(r.y + r.h, 104.0);
         // Whole points
         assert_eq!((r.x.fract(), r.y.fract(), r.w.fract(), r.h.fract()), (0.0, 0.0, 0.0, 0.0));
+        // The awake mark at the top-left, outside the body, is held too
+        let awake = awake_rect((24.0, 52.0), None, 3.0);
+        let r = content_rect(bbox, &[vec![], vec![None]], 96.0, (39.0, 21.0), None, Some(awake));
+        assert!(r.x <= awake.x && r.y <= awake.y, "the awake mark fits: {r:?} {awake:?}");
+    }
+
+    #[test]
+    fn the_awake_cup_is_a_closed_outline_with_fill_and_steam() {
+        let (w, h, px) = awake_pixels();
+        assert_eq!((w, h, px.len()), (7, 7, 49));
+        let at = |x: isize, y: isize| {
+            if x < 0 || y < 0 || x >= w as isize || y >= h as isize { PX_CLEAR } else { px[y as usize * w + x as usize] }
+        };
+        let count = |v: u8| px.iter().filter(|p| **p == v).count();
+        assert!(count(PX_FILL) >= 6 && count(PX_STEAM) >= 2 && count(PX_INK) >= 15);
+        // No fill pixel touches clear air: the outline is closed
+        for y in 0..h as isize {
+            for x in 0..w as isize {
+                if at(x, y) == PX_FILL {
+                    for (dx, dy) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+                        assert!(at(x + dx, y + dy) != PX_CLEAR, "fill at {x},{y} is open");
+                    }
+                }
+            }
+        }
+        // Steam is above the cup, never beside the fill
+        let first_ink = px.iter().position(|p| *p == PX_INK).unwrap() / w;
+        let last_steam = px.iter().rposition(|p| *p == PX_STEAM).unwrap() / w;
+        assert!(last_steam < first_ink);
+    }
+
+    #[test]
+    fn the_awake_mark_sits_on_the_top_left_corner_and_clear_of_the_cap() {
+        let r = awake_rect((40.0, 40.0), None, 3.0);
+        assert_eq!(r, Rect { x: 30.0, y: 30.0, w: 21.0, h: 21.0 });
+        // A cap starting at x 45: the mark ends before it
+        let cap = Rect { x: 45.0, y: 25.0, w: 35.0, h: 21.0 };
+        assert_eq!(awake_rect((40.0, 40.0), Some(cap), 3.0).x, 24.0);
+    }
+
+    #[test]
+    fn the_head_left_corner_ignores_stray_pixels_and_arms() {
+        let (w, h) = (20usize, 20usize);
+        let mut a = vec![0u8; w * h];
+        a[2 * w + 17] = 255;
+        for y in 5..18 {
+            for x in 4..14 {
+                a[y * w + x] = 255;
+            }
+        }
+        for x in 0..19 {
+            a[10 * w + x] = 255;
+        }
+        assert_eq!(head_corner_left(&a, w, h), Some((4, 5)));
     }
 
     /// The badge's pixels as text rows: '.' clear, '#' ink, 'o' fill

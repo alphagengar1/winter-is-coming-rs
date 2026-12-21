@@ -68,6 +68,26 @@ Two rules that are easy to break:
 - The tray panel may become the key window only through a reply field, and gives the keyboard back
   when the reply box closes, so typing never stays captured away from the app in front.
 
+### Keeping the Mac awake
+
+Each row has an "Awake" switch at the right end of its title line (`rowlook.rs`, `CardAction::Awake`;
+shown on hover, and always while it is on). `Claude` keeps the chosen session ids in `awake` (for
+this run only; a session that ends drops out) and asks `winter_claude::awake::hold` on every
+`refresh` and every `settle` whether to hold. `awake.rs` takes the hold with
+`NSProcessInfo.beginActivity(.idleSystemSleepDisabled)`, the request `caffeinate -i` makes: the
+display may turn off, a closed lid still sleeps. While it is held the pet shows a small cup
+(`Corner::set_awake`). `pmset -g assertions` lists the hold under the app's name.
+
+On the power adapter the app also keeps the Mac awake with the lid closed (`awake.rs`, `LidHold`):
+it switches off the system's sleep on lid close with `kPMSetClamshellSleepState` on
+`IOPMrootDomain`, the call Amphetamine uses. That is a setting for the whole Mac and it outlives
+the app, so the app writes `~/Library/Application Support/WinterIsComing/lid-hold` while it has it
+switched off and the next launch cleans up after a run that died (`Claude::recover_lid`). A kill
+(`pkill`, as `bundle.sh --install` does) leaves it on until that next launch. `pmset -g` does not
+show the setting; the kernel log does (`PMRD: setClamShellSleepDisable(0->2)`). The power source is
+read by the app's 5-second check, so unplugging is noticed within about 5 seconds. The test that
+flips the real setting is ignored by default: `cargo test -p winter-app lid_hold -- --ignored`.
+
 ### Limits
 
 Left of the pet stands the limits gauge, in a panel of its own that is up whenever the pet is:

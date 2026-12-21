@@ -3,6 +3,7 @@
 //! and the per-frame half of `SnowScene.swift`.
 
 mod app;
+mod awake;
 mod claude;
 mod corner;
 mod delegate;

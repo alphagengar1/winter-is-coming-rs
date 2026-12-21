@@ -35,8 +35,14 @@ pub const LIMITS_W: f64 = 250.0;
 pub struct RowState {
     pub expanded: bool,
     pub replying: bool,
+    /// The Mac is kept awake while this row's session works: its "Awake" switch is on
+    pub awake: bool,
     pub hovered: bool,
 }
+
+/// The fill of the "Awake" switch while it is on: the warm yellow of the cup on the pet
+const AWAKE_FILL: [f64; 3] = [0.98, 0.82, 0.4];
+const AWAKE_TITLE: &str = "Awake";
 
 /// The kind's colour, close to the status lights. Working is the quiet grey of its mark.
 pub fn accent(kind: RowKind) -> [f64; 3] {
@@ -755,6 +761,33 @@ fn mark_size(kind: RowKind) -> f64 {
     }
 }
 
+/// Where the controls at the right end of a row's title line go
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TitleLine {
+    /// Left edge of the "Awake" switch, which ends at the title's right limit
+    awake_x: f64,
+    /// Left edge of "Reply" (hover only), left of the switch
+    reply_x: Option<f64>,
+    /// Where the title ends at rest: before the switch only while it is on (and so always shown)
+    rest_right: f64,
+    /// Where the title ends while hovered: before the leftmost control
+    hover_right: f64,
+}
+
+/// Lay out the title line's right end: `right` is the title's right limit, `awake_w` and
+/// `reply_w` the controls' widths (`reply_w` is `None` when the row has no "Reply")
+fn title_line(right: f64, awake_w: f64, reply_w: Option<f64>, awake_on: bool) -> TitleLine {
+    const GAP: f64 = 6.0;
+    let awake_x = right - awake_w;
+    let reply_x = reply_w.map(|w| awake_x - GAP - w);
+    TitleLine {
+        awake_x,
+        reply_x,
+        rest_right: if awake_on { awake_x - GAP } else { right },
+        hover_right: reply_x.unwrap_or(awake_x) - GAP,
+    }
+}
+
 /// The row's view, exactly `TRAY_W` x [`row_height`]. `row_no` is the number row actions carry in
 /// their tags; the reply field has the tag `row_no` so the tray can find it to focus it.
 /// `st.hovered` is only the starting look: the row shows and hides its hover controls itself.
@@ -791,21 +824,33 @@ pub fn row_view(
     let has_more = !permission && !row.detail.is_empty();
     let title_x = PAD_X + SLOT + 2.0;
     let title_right = if has_more { TRAY_W - PAD_X - SLOT - 2.0 } else { TRAY_W - PAD_X };
-    let mut hover_right = title_right;
-    if !permission && row.can_reply && !st.replying {
-        let reply = pill("Reply", CardAction::tag(row_no, CardAction::Reply), None, HEAD_H, delegate, mtm);
-        let w = reply.frame().size.width;
-        let x = title_right - w;
-        reply.setFrame(rect(x, p.head_y, w, HEAD_H));
+    // The "Awake" switch sits at the right end of the title line: always there (filled) while it
+    // is on, else only on hover. "Reply" comes to its left on hover.
+    let awake = pill(AWAKE_TITLE, CardAction::tag(row_no, CardAction::Awake), st.awake.then_some(AWAKE_FILL), HEAD_H, delegate, mtm);
+    let reply = (!permission && row.can_reply && !st.replying)
+        .then(|| pill("Reply", CardAction::tag(row_no, CardAction::Reply), None, HEAD_H, delegate, mtm));
+    let line = title_line(title_right, awake.frame().size.width, reply.as_ref().map(|r| r.frame().size.width), st.awake);
+    awake.setFrame(rect(line.awake_x, p.head_y, awake.frame().size.width, HEAD_H));
+    awake.setToolTip(Some(&NSString::from_str(if st.awake {
+        "The Mac stays awake while this session works, also with the lid closed when plugged in. Click to switch off."
+    } else {
+        "Keep the Mac awake while this session works (also with the lid closed when plugged in)"
+    })));
+    view.addSubview(&awake);
+    if !st.awake {
+        parts.on.push(Retained::into_super(Retained::into_super(awake)));
+    }
+    if let (Some(reply), Some(x)) = (reply, line.reply_x) {
+        reply.setFrame(rect(x, p.head_y, reply.frame().size.width, HEAD_H));
         view.addSubview(&reply);
         parts.on.push(Retained::into_super(Retained::into_super(reply)));
-        hover_right = x - 6.0;
     }
+    let (rest_right, hover_right) = (line.rest_right, line.hover_right);
     let title = label(&row.title, 13.0, unsafe { NSFontWeightSemibold }, TITLE_INK.0, TITLE_INK.1, mtm);
     title.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
-    title.setFrame(rect(title_x, p.head_y, title_right - title_x, HEAD_H));
+    title.setFrame(rect(title_x, p.head_y, rest_right - title_x, HEAD_H));
     view.addSubview(&title);
-    parts.title = Some((title, title_right - title_x, hover_right - title_x));
+    parts.title = Some((title, rest_right - title_x, hover_right - title_x));
     if has_more {
         let glyph = if st.expanded { "⌃" } else { "⌄" };
         let chevron = glyph_button(glyph, 13.0, CardAction::tag(row_no, CardAction::Expand), delegate, mtm);
@@ -970,6 +1015,21 @@ mod tests {
     use winter_claude::tray::RowRequest;
 
     #[test]
+    fn the_awake_switch_ends_the_title_line_and_reply_sits_left_of_it() {
+        // Off: the title runs to the limit at rest; on hover it stops before "Reply"
+        let off = title_line(300.0, 50.0, Some(40.0), false);
+        assert_eq!(off, TitleLine { awake_x: 250.0, reply_x: Some(204.0), rest_right: 300.0, hover_right: 198.0 });
+        // On: the switch always shows, so the title stops before it at rest too, and the switch
+        // stays where it is on hover
+        let on = title_line(300.0, 50.0, Some(40.0), true);
+        assert_eq!(on.awake_x, off.awake_x);
+        assert_eq!(on.rest_right, 244.0);
+        assert_eq!(on.hover_right, off.hover_right);
+        // No "Reply": the title stops before the switch on hover
+        assert_eq!(title_line(300.0, 50.0, None, false).hover_right, 244.0);
+    }
+
+    #[test]
     fn the_numbers_card_is_as_high_as_its_lines() {
         let two = limits_height(2, false);
         assert_eq!(two, PAD_Y + 2.0 * LIMIT_LINE_H + LIMIT_LINE_GAP + PAD_Y);
@@ -1067,7 +1127,7 @@ mod tests {
         assert_eq!(h, session_height(block_h(1), false));
         assert!(h > PAD_Y + HEAD_H + PAD_Y);
         // No buttons, no hover controls: hovering changes nothing
-        assert_eq!(h, row_height(&r, &RowState { hovered: true, expanded: true, replying: true }));
+        assert_eq!(h, row_height(&r, &RowState { hovered: true, expanded: true, replying: true, awake: true }));
     }
 
     #[test]
@@ -1075,7 +1135,7 @@ mod tests {
         for kind in [RowKind::Permission, RowKind::Question, RowKind::Failed, RowKind::Done, RowKind::Working] {
             let r = row(kind, "All tests pass.", "Long detail\n".repeat(20).as_str(), 1);
             for (expanded, replying) in [(false, false), (true, false), (false, true), (true, true)] {
-                let off = RowState { expanded, replying, hovered: false };
+                let off = RowState { expanded, replying, awake: false, hovered: false };
                 let on = RowState { hovered: true, ..off };
                 assert_eq!(row_height(&r, &off), row_height(&r, &on), "{kind:?}");
             }

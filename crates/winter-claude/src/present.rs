@@ -161,6 +161,7 @@ mod tests {
             tools: vec![],
             seq: 1,
             since: 0.0,
+            silent: false,
         }
     }
 

@@ -21,6 +21,18 @@ Each hook posts to `http://127.0.0.1:47823/winter-claude/<Event>` with a random 
 
 A session is quiet when it was working and then went silent. `Interrupt` makes it quiet at once and clears its running tools and open requests. As a fallback, `Sessions::settle(now)` makes a working session quiet after 10 minutes with no event and no tool running (`QUIET_AFTER`), or after 30 minutes with a tool running (`TOOL_QUIET_AFTER`). A quiet session has no row and does not move the pet. A prompt, a tool event or a permission request brings it back to working; a `Stop` still finishes it; an `idle_prompt` notification is ignored.
 
+## Keeping the Mac awake (`awake.rs`)
+
+The user can choose sessions to keep the Mac awake for. `awake::hold(sessions, chosen, now)` says
+whether the app should hold off idle sleep right now: true while a chosen session is Working, or
+Quiet because it went silent (`Session::silent`: a long step with no hook events looks like that),
+or has waited on the user for less than `WAIT_HOLD` (10 minutes). Done, Error and Quiet after an
+interrupt let go. A session that died silently holds until it is pruned as stale (2 hours), which
+also means a single step that stays silent for more than 2 hours loses the hold.
+
+`awake::lid_hold(hold, on_battery)` says whether to keep the Mac awake with the lid closed too:
+only while it is held awake anyway and it runs on the power adapter.
+
 ## Public API
 
 - `settings_file::{connect, disconnect, connected_port, connected_token, is_current, write_with_backup, default_path}`: merge the app's hooks into the file and take them out. Other keys and hooks keep their order. Invalid JSON or a non-object is refused, never overwritten.

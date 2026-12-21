@@ -229,6 +229,8 @@ impl App {
     pub fn after_launch(&mut self) {
         self.sync_screens();
         if self.launch.smoke.is_none() {
+            // An earlier run that died while it kept the lid from sleeping the Mac
+            self.claude.recover_lid();
             self.claude.start_if_connected();
         }
         self.apply();
@@ -364,6 +366,7 @@ impl App {
 
     fn check_auto_pause(&mut self) {
         let p = winter_platform::read_power(self.host.events.suspended());
+        self.claude.set_on_battery(p.on_battery);
         let pause = p.auto_pause(self.settings.pause_on_battery, self.settings.pause_on_low_power);
         if pause != self.auto_paused {
             self.auto_paused = pause;
