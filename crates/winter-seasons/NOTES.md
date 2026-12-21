@@ -24,7 +24,7 @@ no AppKit, no crates from outside.
   | `ACORN` | Autumn | 13 x 7 | 2 | 0 |
   | `FLOWERS` | Spring | 13 x 5 | 2 | 0 |
   | `STRAW` | Summer | 15 x 6 | 1 | 0 |
-  | `RAIN` | Rain | 17 x 10 | 4 | -1 |
+  | `RAIN` | Rain | 17 x 7 | 1 | -1 |
   | `PARTY` | Confetti | 9 x 10 | 1 | 0 |
   | `WITCH` | Halloween | 15 x 9 | 1 | 0 |
   | `HEARTS` | Valentine's Day | 13 x 9 | 1 | 0 |
