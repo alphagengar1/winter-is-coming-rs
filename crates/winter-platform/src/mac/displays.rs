@@ -24,10 +24,7 @@ pub fn screen_display_id(screen: &NSScreen) -> i64 {
 
 fn info(screen: &NSScreen) -> DisplayInfo {
     let f = screen.frame();
-    // What covers the top of the display (the menu bar): frame top minus visible-frame top
-    let v = screen.visibleFrame();
-    let inset = (f.origin.y + f.size.height) - (v.origin.y + v.size.height);
-    DisplayInfo::new(screen_display_id(screen), Rect::new(f.origin.x, f.origin.y, f.size.width, f.size.height)).with_top_inset(inset)
+    DisplayInfo::new(screen_display_id(screen), Rect::new(f.origin.x, f.origin.y, f.size.width, f.size.height))
 }
 
 /// Every connected display, primary first, in global coordinates (origin bottom-left of the primary,

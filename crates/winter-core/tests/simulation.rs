@@ -158,34 +158,6 @@ fn maximized_window_stops_spawning_instead_of_churning() {
 }
 
 #[test]
-fn a_tiled_window_below_the_menu_bar_still_gets_snow() {
-    // A 38 pt menu bar. A tiled window starts 12 pt below it (50 pt from the top of the display):
-    // its top edge shows, so snow falls on it. A window right under the menu bar hides its edge.
-    let tiled = [win(5, 0.0, 0.0, W, H - 50.0)];
-    let flush = [win(5, 0.0, 0.0, W, H - 38.0)];
-    let display = DisplayInfo::new(0, Rect::new(0.0, 0.0, W, H));
-
-    let mut w = World::new(W, H, SnowPreset::Storm);
-    w.env.foreground_fraction = 0.0;
-    w.surfaces.set_displays(&[display.with_top_inset(38.0)]);
-    w.run_windows(60.0, &tiled);
-    assert!(!w.surfaces.is_sky_blocked(W / 2.0, 0), "the sky over a tiled window is open");
-    let h = w.surfaces.windows().next().unwrap().field.h();
-    let mean = h.iter().sum::<f64>() / h.len() as f64;
-    assert!(mean > 1.0, "a minute of storm leaves a pile on a tiled window: mean height {mean:.2}");
-
-    let mut w = World::new(W, H, SnowPreset::Storm);
-    w.surfaces.set_displays(&[display.with_top_inset(38.0)]);
-    w.run_windows(1.0, &flush);
-    assert!(w.surfaces.is_sky_blocked(W / 2.0, 0), "right under the menu bar the top edge is hidden");
-
-    // Without the menu bar's height the old guess stands: 60 pt from the top counts as hidden
-    let mut w = World::new(W, H, SnowPreset::Storm);
-    w.run_windows(1.0, &tiled);
-    assert!(w.surfaces.is_sky_blocked(W / 2.0, 0));
-}
-
-#[test]
 fn shedding_all_windows_turns_their_snow_into_powder() {
     let mut w = World::new(W, H, SnowPreset::Storm);
     w.env.foreground_fraction = 0.0;

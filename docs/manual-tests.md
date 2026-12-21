@@ -218,11 +218,6 @@ so you do not have to wait for them.
 - [ ] Swipe up with three fingers (Mission Control): the snow on every window comes off at once as loose powder and falls, as when a window is shaken. No snow is drawn on the small windows while Mission Control is up. Back out: the windows are bare and snow starts to settle on them again.
 - [ ] Move a window with a tiling tool or a keyboard shortcut (no mouse button held): its snow moves with it during the animation, not after it has finished.
 
-### Windows near the top of the screen
-
-- [ ] Tile a window so its top sits a little below the menu bar (a gap of about 10 points): in a Snowstorm its top edge shows snow within half a minute and a full pile in a few minutes, the same as a window lower down.
-- [ ] A window whose top is right under the menu bar gets no snow (its edge is hidden), and no flakes pop in above it.
-
 ### Window frost
 
 - [ ] Heavy: within about two minutes of Gentle Snowfall, frost with a pale core and a thin blue edge is clearly visible in the bottom corners of windows that are sitting still. Faster in a Snowstorm.
