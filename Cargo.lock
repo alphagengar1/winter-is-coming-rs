@@ -406,6 +406,7 @@ dependencies = [
  "winter-platform",
  "winter-play",
  "winter-render",
+ "winter-seasons",
 ]
 
 [[package]]

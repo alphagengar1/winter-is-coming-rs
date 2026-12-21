@@ -9,10 +9,11 @@ use std::time::Instant;
 
 use winter_core::{
     AppSettings, AtmosEvent, BellEvent, DisplayInfo, FlakeEnvironment, FlakeSystem, PowderSystem, QualityGovernor,
-    Rect, SnowPreset, SurfaceManager, VanishDecision, Weather, WeatherParams, WeatherTuning, WindField, WindowInfo,
+    Rect, Season, SnowPreset, SurfaceManager, VanishDecision, Weather, WeatherParams, WeatherTuning, WindField, WindowInfo,
 };
 use winter_festive::{CursorState, Festive, World};
 use winter_play::PlayController;
+use winter_seasons::SeasonSpec;
 
 /// What the model asks of the system. The macOS shell implements it with `winter-platform`; tests and
 /// the snapshot tool use scripted versions.
@@ -99,8 +100,11 @@ pub struct SnowModel {
     time: f64,
     pub stats: Stats,
     governor: QualityGovernor,
-    /// The user's settings, as last applied
+    /// The settings in force: the user's, as last applied, seen through the season showing
+    /// (`winter_seasons::effective_settings`). In winter they are the user's own.
     settings: AppSettings,
+    /// The season showing, and its numbers
+    spec: &'static SeasonSpec,
     play_mode: bool,
 
     /// Cursor position and smoothed velocity (`CursorTracker`)
@@ -156,6 +160,7 @@ impl SnowModel {
             stats: Stats::default(),
             governor: QualityGovernor::new(),
             settings,
+            spec: winter_seasons::spec(Season::Winter),
             play_mode: false,
             cursor: CursorState::default(),
             cursor_started: false,
@@ -205,6 +210,10 @@ impl SnowModel {
     pub fn settings(&self) -> &AppSettings {
         &self.settings
     }
+    /// The season showing
+    pub fn season(&self) -> Season {
+        self.spec.season
+    }
     pub fn light_background(&self) -> bool {
         self.light_background
     }
@@ -225,7 +234,14 @@ impl SnowModel {
     // MARK: Settings
 
     /// Push every setting into the running model (`AppDelegate.apply`)
-    pub fn apply(&mut self, s: &AppSettings) {
+    ///
+    /// `user` is what the user chose. The model runs on those settings as the season in
+    /// `user.season` sees them; a change of season clears the sky and the piles and starts the new one.
+    pub fn apply(&mut self, user: &AppSettings) {
+        let s = &winter_seasons::effective_settings(user);
+        if s.season != self.spec.season {
+            self.set_season(s.season);
+        }
         if self.weather.preset() != s.weather {
             self.weather.set_preset(s.weather, false); // eases over a few seconds
         }
@@ -236,9 +252,29 @@ impl SnowModel {
             wind: s.wind,
             accumulation: if s.accumulation { s.accumulation_speed } else { 0.0 },
         };
-        self.surfaces.set_height_scale(s.max_height);
+        // A season's heaps are a share of the snow maximum (winter: all of it)
+        self.surfaces.set_height_scale(s.max_height * self.spec.pile_height.max(0.05));
         self.festive.apply_settings(s);
         self.settings = s.clone();
+    }
+
+    /// Switch season: what was in the air and on the ground goes at once, every sky starts dropping
+    /// the new season's pieces, and the weather takes the season's own. Play Mode is winter's.
+    fn set_season(&mut self, season: Season) {
+        let spec = winter_seasons::spec(season);
+        self.spec = spec;
+        self.clear_all();
+        self.weather.set_override(spec.weather, true);
+        if season != Season::Winter {
+            self.set_play_mode(false);
+        }
+        let w = self.weather.effective();
+        for d in &mut self.displays {
+            d.flakes.set_fall(spec.fall);
+            if season != Season::None {
+                d.flakes.populate(&d.env, &w, &self.surfaces);
+            }
+        }
     }
 
     pub fn set_play_mode(&mut self, on: bool) {
@@ -323,6 +359,19 @@ impl SnowModel {
         }
         self.last_now = now;
         self.advance(dt, host, audio);
+    }
+
+    /// No season: nothing is simulated, but the model's clock keeps running, because the Claude
+    /// status lights are timed by it
+    pub fn advance_idle(&mut self, now: f64) {
+        if self.last_now == 0.0 {
+            self.last_now = now;
+        }
+        let dt = (now - self.last_now).min(0.1);
+        if dt > 0.0 {
+            self.last_now = now;
+            self.time += dt;
+        }
     }
 
     /// Forget the last frame time, so the first frame after a pause does not try to catch up
@@ -434,11 +483,18 @@ impl SnowModel {
             self.wind_phase = 0;
         }
         let density = self.governor.scale() * self.settings.particle_budget;
-        let fg = if self.settings.snow_in_front { 0.25 } else { 0.0 };
+        let fg = if self.settings.snow_in_front { self.spec.fall.map_or(0.25, |f| f.front) } else { 0.0 };
+        let falling = self.spec.season != Season::None;
         for d in &mut self.displays {
             d.env.density_scale = density;
             d.env.foreground_fraction = fg;
-            d.flakes.step(dt, &d.env, &self.wind, &mut self.surfaces, &w);
+            if falling {
+                d.flakes.step(dt, &d.env, &self.wind, &mut self.surfaces, &w);
+            }
+            // Rain: a few droplets jump where each streak landed (nothing is recorded for snow)
+            for (x, y) in d.flakes.drain_landings() {
+                self.powder.emit_splash(x, y);
+            }
         }
         self.powder.step(dt, self.time, &self.wind, &mut self.surfaces);
 

@@ -16,17 +16,18 @@ use objc2_app_kit::{
 use objc2_foundation::{NSProcessInfo, NSString, NSTimer};
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
 use winter_audio::BellAudio;
-use winter_core::{AppSettings, AtmosEvent, BellEvent, CursorPreset, DisplayInfo, LightMode, SnowPreset, SurfaceManager, Theme, TrailStyle};
+use winter_core::{AppSettings, AtmosEvent, BellEvent, CursorPreset, DisplayInfo, LightMode, Season, SnowPreset, SurfaceManager, Theme, TrailStyle};
 use winter_festive::{DisplayView, FestiveArt};
 use winter_platform::{displays_into, mac::displays::screen_for, DockTracker, SuspendReasons, SystemEvent};
 use winter_play::PlayArt;
-use winter_render::Gpu;
+use winter_render::{Gpu, SeasonLook};
 
 use super::claude::Claude;
 use super::delegate::Delegate;
 use super::host::SystemHost;
 use super::overlay::{MouseKind, Overlay};
 use super::prefs::Preferences;
+use super::scene;
 use super::{with_app, Launch};
 use crate::model::{AudioOut, SnowModel};
 
@@ -152,6 +153,9 @@ pub struct App {
     menu_sessions: Vec<String>,
     /// The ground height last given to the corner pet (global y); `None` = none sent, or the screen's bottom edge
     pet_ground: Option<f64>,
+    /// How the season showing is drawn (`None`: winter, or no season), and which season that is for
+    look: Option<SeasonLook>,
+    look_for: Option<Season>,
 }
 
 /// `~/Library/Application Support/WinterIsComing/settings.v3.json`
@@ -222,6 +226,8 @@ impl App {
             shown_attention: 0,
             menu_sessions: Vec::new(),
             pet_ground: None,
+            look: None,
+            look_for: None,
         }
     }
 
@@ -514,11 +520,13 @@ impl App {
         let mut f = o.renderer.begin(&mut self.gpu);
         let festive_art = *self.festive_art.get_or_insert_with(|| FestiveArt::register(&mut f));
         let play_art = self.play_art.get_or_insert_with(|| PlayArt::register(&mut f));
-        if let Some(d) = model.display(id) {
-            f.flakes(d.flakes.flakes(), light);
+        // The season's pictures go into the atlas the first time it shows (winter has none)
+        let season = model.season();
+        if self.look_for != Some(season) {
+            self.look = winter_seasons::look(season, &mut f);
+            self.look_for = Some(season);
         }
-        f.powder(model.powder.grains(), light);
-        f.piles(&model.surfaces, light);
+        scene::draw_falling(&mut f, model, id, self.look.as_ref(), light);
         let view = DisplayView {
             display_id: id,
             display: o.rect,

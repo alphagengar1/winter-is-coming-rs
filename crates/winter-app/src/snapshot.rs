@@ -322,11 +322,8 @@ mod metal {
             let mut f = overlay.begin(&mut gpu);
             let festive = *festive_art.get_or_insert_with(|| FestiveArt::register(&mut f));
             let play = play_art.get_or_insert_with(|| PlayArt::register(&mut f));
-            if let Some(d) = model.display(DISPLAY_ID) {
-                f.flakes(d.flakes.flakes(), light);
-            }
-            f.powder(model.powder.grains(), light);
-            f.piles(&model.surfaces, light);
+            let look = winter_seasons::look(model.season(), &mut f);
+            crate::mac::scene::draw_falling(&mut f, model, DISPLAY_ID, look.as_ref(), light);
             festive.draw_scene(&mut f, &model.festive, &view(scene, model));
             if let Some(d) = model.display_mut(DISPLAY_ID) {
                 if d.play.is_active() {

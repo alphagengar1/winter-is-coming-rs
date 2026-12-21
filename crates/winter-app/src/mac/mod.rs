@@ -11,6 +11,7 @@ mod hotkeys;
 mod overlay;
 mod petart;
 mod prefs;
+pub mod scene;
 mod rowlook;
 
 use std::cell::RefCell;

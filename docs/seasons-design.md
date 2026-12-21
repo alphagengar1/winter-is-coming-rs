@@ -161,18 +161,20 @@ pub struct SeasonLook {
 
 ### The pile, solved once
 
-The pile stays one quad per surface fed by one row of heights (`piles.rs` is unchanged). The pile
+The pile stays one quad per surface fed by one row of heights (`piles.rs` only gains a seed per
+pile, taken from the surface, so two piles are not arranged alike). The pile
 shader gets a second way to fill that shape:
 
 - **Smooth** (snow): the code that is there today, behind `if (look.mode == 0)`, not edited.
 - **Pieces** (everything else): the shader lays single pieces on the surface. It divides the pile
-  into a grid of places about half a piece apart, in three shifted layers. Each place has, from a
-  hash of its position: whether a piece is there (`cover`), a small shift, a turn, a picture and a
-  colour. A piece is drawn only where the pile is at least as high as the piece's centre, so the
-  outline of the heap is made of whole pieces that stick up, not a smooth line. The lowest row
+  into columns about half a piece wide, in three shifted sets, each holding two stacked places (so
+  at most six pieces cover one pixel). Each place has, from a hash of its position and of the
+  pile's own seed: whether a piece is there (`cover`), a small shift, a turn, a picture and a
+  colour. A piece is drawn only where the pile, at the middle of its column, is at least as high as
+  the piece, so the outline of the heap is made of whole pieces that stick up, not a smooth line. The lowest row
   appears as soon as anything has landed, so a thin pile is a scatter of single pieces. Pieces are
   squashed (`squash`) so they read as lying down. Under and between them is the `bed`: a darker
-  fill up to a little below the top. Lower layers are drawn darker. Pictures come from the same
+  fill up to a little below the top. Pieces further back are mixed toward the bed colour. Pictures come from the same
   atlas the falling pieces use, so the heap is made of what fell.
 
 The pattern is fixed to the pile, costs nothing on the CPU, and is redrawn only when the heights
