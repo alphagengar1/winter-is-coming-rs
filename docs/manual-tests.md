@@ -10,8 +10,9 @@ tests only cover the decisions (which season, which menu items, which tag).
 
 ### Winter is as it was
 
-- [ ] With Winter showing, open the ❄︎ menu: the first item is "Season", then everything in the old order: Pause Snow, Theme, the four weather presets, Cursor Effect, Cursor Trail, Christmas Lights, Sleigh Bells, Mute All Sound, Fly Santa Now, Show an Event Now, Play Mode (Snowballs), Clear Snow, the Claude items, Preferences, Quit.
-- [ ] Each of them still does what it did: change the weather, pick a theme, switch the lights, fly Santa, throw a snowball in Play Mode, clear the snow. P, M, C, comma and Q still work while the menu is open.
+- [ ] With Winter showing, open the ❄︎ menu: the first item is "Season", then Pause Snow, Theme, the weather presets, Christmas Lights, Mute All Sound, Clear Snow, the Claude items, Preferences, Quit. Cursor Effect, Cursor Trail, Sleigh Bells, Fly Santa Now, Show an Event Now and Play Mode are not in the menu.
+- [ ] Each of them still does what it did: change the weather, pick a theme, switch the lights, clear the snow. P, M, C, comma and Q still work while the menu is open.
+- [ ] With any other season showing, the menu has three levels for it (for Rain: Drizzle, Rain, Downpour). Picking one changes how much falls and moves the tick; moving Amount in Preferences to a value between clears the tick.
 - [ ] The pet wears the Santa cap and stands on the snow at the bottom of the screen.
 
 ### Switching season

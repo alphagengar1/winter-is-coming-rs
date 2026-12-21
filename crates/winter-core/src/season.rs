@@ -91,13 +91,13 @@ pub struct SeasonTuning {
     pub wind: f64,
     /// What lands builds up on windows and the ground
     pub piles: bool,
-    /// The season's string of lights is shown
+    /// The season's string under the menu bar is shown (its "Christmas lights"); on to begin with
     pub lights: bool,
 }
 
 impl Default for SeasonTuning {
     fn default() -> Self {
-        Self { amount: 1.0, size: 1.0, speed: 1.0, wind: 1.0, piles: true, lights: false }
+        Self { amount: 1.0, size: 1.0, speed: 1.0, wind: 1.0, piles: true, lights: true }
     }
 }
 

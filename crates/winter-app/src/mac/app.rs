@@ -61,6 +61,8 @@ pub enum MenuAction {
     ToggleSeasonLights,
     /// Switch piling up on or off for the season showing
     ToggleSeasonPiles,
+    /// One of the three levels of the season showing: 0 the least, 1 the middle, 2 the most
+    SeasonLevel(usize),
     None,
 }
 
@@ -75,6 +77,7 @@ impl MenuAction {
             MenuAction::Lights(i) => 500 + i as isize,
             MenuAction::ClaudeSession(i) => 600 + i.min(99) as isize,
             MenuAction::Season(i) => 700 + i.min(99) as isize,
+            MenuAction::SeasonLevel(i) => 800 + i.min(SEASON_LEVELS - 1) as isize,
             MenuAction::ToggleBells => 2,
             MenuAction::ToggleMute => 3,
             MenuAction::FlySanta => 4,
@@ -114,6 +117,7 @@ impl MenuAction {
             500..=599 => MenuAction::Lights(i),
             600..=699 => MenuAction::ClaudeSession(i),
             700..=799 => MenuAction::Season(i),
+            800..=802 => MenuAction::SeasonLevel(i),
             _ => MenuAction::None,
         }
     }
@@ -123,8 +127,7 @@ impl MenuAction {
 /// Mute, the Claude items, Preferences and Quit)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SeasonItems {
-    /// Winter's own items: Theme, the weather presets, Cursor Effect, Cursor Trail, Christmas
-    /// Lights, Sleigh Bells, Fly Santa Now, Show an Event Now and Play Mode
+    /// Winter's own items: Theme, the weather presets and Christmas Lights
     pub winter: bool,
     /// The word after "Pause" and "Resume"; `None`: there is nothing to pause
     pub pause: Option<&'static str>,
@@ -164,6 +167,38 @@ pub fn season_menu_name(season: Season) -> &'static str {
     }
 }
 
+/// Every season but winter has three levels in the menu: the least, the middle and the most
+pub const SEASON_LEVELS: usize = 3;
+
+/// The menu names of a season's three levels, least first. Winter has its own three (Light Snow,
+/// Gentle Snowfall, Snowstorm) and no season has none.
+pub fn season_level_names(season: Season) -> Option<[&'static str; SEASON_LEVELS]> {
+    Some(match season {
+        Season::None | Season::Winter => return None,
+        Season::Autumn | Season::Halloween => ["A Few Leaves", "Falling Leaves", "Leaf Storm"],
+        Season::Spring => ["A Few Petals", "Petal Shower", "Petal Storm"],
+        Season::Summer => ["A Few Fireflies", "Fireflies", "Swarm of Fireflies"],
+        Season::Rain => ["Drizzle", "Rain", "Downpour"],
+        Season::Confetti | Season::NewYear => ["A Little Confetti", "Confetti", "Confetti Storm"],
+        Season::Valentines => ["A Few Hearts", "Hearts", "Shower of Hearts"],
+    })
+}
+
+/// The amount each level sets, least first. Fireflies count their amount from 0 to 1 with the
+/// middle at one half; everything that falls takes 1 as designed, inside 0.3 to 2.
+pub fn season_level_amounts(season: Season) -> [f64; SEASON_LEVELS] {
+    match season {
+        Season::Summer => [0.3, 0.5, 1.0],
+        _ => [0.4, 1.0, 2.0],
+    }
+}
+
+/// Which level an amount is, or `None` when it was set to something between in Preferences
+pub fn season_level(season: Season, amount: f64) -> Option<usize> {
+    season_level_names(season)?;
+    season_level_amounts(season).iter().position(|a| (a - amount).abs() < 0.005)
+}
+
 /// The settings after one of the menu's season items: a season picked by hand, "Follow the
 /// Calendar", or one of the two switches of the season showing (which do nothing in winter and
 /// with no season). `today` is the date, for the calendar. Any other action changes nothing.
@@ -183,6 +218,12 @@ pub fn season_action(settings: &AppSettings, action: MenuAction, today: Option<c
         MenuAction::ToggleSeasonPiles => {
             if let Some(t) = s.season_tuning.get_mut(s.season) {
                 t.piles = !t.piles;
+            }
+        }
+        MenuAction::SeasonLevel(i) => {
+            let amount = season_level_amounts(s.season)[i.min(SEASON_LEVELS - 1)];
+            if let Some(t) = s.season_tuning.get_mut(s.season) {
+                t.amount = amount;
             }
         }
         _ => {}
@@ -990,41 +1031,34 @@ impl App {
                 menu.addItem(&self.item(p.display_name(), MenuAction::Weather(i), "", *p == s.weather));
             }
             menu.addItem(&sep());
-            let companions = CursorPreset::ALL
-                .iter()
-                .enumerate()
-                .map(|(i, p)| self.item(p.display_name(), MenuAction::Companion(i), "", *p == s.companion))
-                .collect();
-            menu.addItem(&self.submenu("Cursor Effect", companions));
-            let trails = TrailStyle::ALL
-                .iter()
-                .enumerate()
-                .map(|(i, t)| self.item(t.display_name(), MenuAction::Trail(i), "", *t == s.trail))
-                .collect();
-            menu.addItem(&self.submenu("Cursor Trail", trails));
+            // The cursor companion, its trail, the bells, Santa and the events are set in
+            // Preferences only: the menu holds what gets changed often
             let lights = LightMode::ALL
                 .iter()
                 .enumerate()
                 .map(|(i, m)| self.item(m.display_name(), MenuAction::Lights(i), "", *m == s.lights))
                 .collect();
             menu.addItem(&self.submenu("Christmas Lights", lights));
-            menu.addItem(&self.item("Sleigh Bells", MenuAction::ToggleBells, "", s.bells));
         }
-        // The two switches of a season other than winter
+        // A season other than winter: its three levels, then its two switches
         let tuning = s.season_tuning.get(s.season);
+        if let Some(names) = season_level_names(s.season) {
+            let now = season_level(s.season, tuning.amount);
+            for (i, name) in names.iter().enumerate() {
+                menu.addItem(&self.item(name, MenuAction::SeasonLevel(i), "", now == Some(i)));
+            }
+            menu.addItem(&sep());
+        }
         if items.lights {
-            menu.addItem(&self.item("Lights", MenuAction::ToggleSeasonLights, "", tuning.lights));
+            // Each season's string has its own name (Leaf Garland, Paper Lanterns, ...)
+            let string = winter_festive::garland_for(s.season).name();
+            menu.addItem(&self.item(string, MenuAction::ToggleSeasonLights, "", tuning.lights));
         }
         if items.piles {
             menu.addItem(&self.item("Piles Up", MenuAction::ToggleSeasonPiles, "", tuning.piles));
         }
         menu.addItem(&self.item("Mute All Sound", MenuAction::ToggleMute, "m", s.muted));
         menu.addItem(&sep());
-        if items.winter {
-            menu.addItem(&self.item("Fly Santa Now", MenuAction::FlySanta, "", false));
-            menu.addItem(&self.item("Show an Event Now", MenuAction::ShowEvent, "", false));
-            menu.addItem(&self.item("Play Mode (Snowballs)", MenuAction::TogglePlay, "", self.model.play_mode()));
-        }
         if let Some(title) = items.clear {
             menu.addItem(&self.item(title, MenuAction::ClearSnow, "c", false));
             menu.addItem(&sep());
@@ -1120,7 +1154,11 @@ impl App {
                 self.toggle_pet_hover();
                 return;
             }
-            MenuAction::Season(_) | MenuAction::ToggleCalendar | MenuAction::ToggleSeasonLights | MenuAction::ToggleSeasonPiles => {
+            MenuAction::Season(_)
+            | MenuAction::ToggleCalendar
+            | MenuAction::ToggleSeasonLights
+            | MenuAction::ToggleSeasonPiles
+            | MenuAction::SeasonLevel(_) => {
                 s = season_action(&s, action, calendar::today());
             }
             MenuAction::None => return,
@@ -1363,6 +1401,7 @@ mod tests {
         all.extend((0..LightMode::ALL.len()).map(MenuAction::Lights));
         all.extend([0, 1, 57, 99].map(MenuAction::ClaudeSession));
         all.extend((0..Season::ALL.len()).map(MenuAction::Season));
+        all.extend((0..SEASON_LEVELS).map(MenuAction::SeasonLevel));
         let mut tags = Vec::new();
         for a in &all {
             let tag = a.encode();
@@ -1395,8 +1434,33 @@ mod tests {
         }
         // A tag no item carries does nothing
         assert_eq!(MenuAction::decode(14), MenuAction::None);
-        assert_eq!(MenuAction::decode(800), MenuAction::None);
+        assert_eq!(MenuAction::decode(803), MenuAction::None);
         assert_eq!(MenuAction::decode(-1), MenuAction::None);
+    }
+
+    #[test]
+    fn every_season_but_winter_and_none_has_three_levels() {
+        assert!(season_level_names(Season::Winter).is_none() && season_level_names(Season::None).is_none());
+        for s in Season::ALL.into_iter().filter(|s| !matches!(s, Season::None | Season::Winter)) {
+            let names = season_level_names(s).unwrap();
+            assert!(names[0] != names[1] && names[1] != names[2] && names[0] != names[2], "{s:?}");
+            let amounts = season_level_amounts(s);
+            assert!(amounts[0] < amounts[1] && amounts[1] < amounts[2], "{s:?}");
+            let mut settings = AppSettings { season: s, ..AppSettings::default() };
+            for (i, amount) in amounts.iter().enumerate() {
+                settings = season_action(&settings, MenuAction::SeasonLevel(i), None);
+                let t = settings.season_tuning.get(s);
+                assert_eq!(t.amount, *amount, "{s:?} level {i}");
+                // The level survives the range the simulation keeps amounts in
+                assert_eq!(t.clamped().amount, *amount, "{s:?} level {i}");
+                assert_eq!(season_level(s, t.amount), Some(i), "{s:?}");
+            }
+            // An amount between two levels ticks none of them
+            assert_eq!(season_level(s, amounts[1] + 0.1), None);
+        }
+        // Winter and no season have no level to set
+        let w = AppSettings::default();
+        assert_eq!(season_action(&w, MenuAction::SeasonLevel(2), None), w);
     }
 
     #[test]
@@ -1459,11 +1523,12 @@ mod tests {
     #[test]
     fn the_two_switches_change_only_the_season_showing() {
         let before = AppSettings { season: Season::Autumn, ..AppSettings::default() };
+        // A season's string is on to begin with: the switch takes it down
         let lit = season_action(&before, MenuAction::ToggleSeasonLights, None);
-        assert_eq!(lit.season_tuning.autumn, SeasonTuning { lights: true, ..SeasonTuning::default() });
+        assert_eq!(lit.season_tuning.autumn, SeasonTuning { lights: false, ..SeasonTuning::default() });
         assert_eq!(lit.season_tuning.spring, SeasonTuning::default());
         let flat = season_action(&lit, MenuAction::ToggleSeasonPiles, None);
-        assert_eq!(flat.season_tuning.autumn, SeasonTuning { lights: true, piles: false, ..SeasonTuning::default() });
+        assert_eq!(flat.season_tuning.autumn, SeasonTuning { lights: false, piles: false, ..SeasonTuning::default() });
         // Winter's lights are its own setting and are not touched
         assert_eq!(lit.lights, before.lights);
         // In winter and with no season the two switches do nothing

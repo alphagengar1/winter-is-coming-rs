@@ -998,7 +998,10 @@ mod tests {
         assert!(mean > 1.35 * plain.1, "leaves of {mean:.1} px against {:.1} px", plain.1);
 
         // Piles switched off: leaves still fall and nothing gathers
-        m.apply(&autumn(|t| t.piles = false));
+        m.apply(&autumn(|t| {
+            t.piles = false;
+            t.lights = false;
+        }));
         assert_eq!(m.weather.tuning.accumulation, 0.0);
         run(&mut m, &mut h, 40);
         assert_eq!(m.surfaces.total_area(), 0.0);

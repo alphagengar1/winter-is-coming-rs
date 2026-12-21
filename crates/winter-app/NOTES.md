@@ -86,11 +86,15 @@ the items every season has:
 - First comes the **Season** submenu: "Follow the Calendar" (checked when on), then the seasons in
   the order of `Season::ALL` with a tick on the one showing, the three holiday looks under a line of
   their own. Summer is written "Summer (fireflies after dark)" (`season_menu_name`).
-- **Winter**: everything it had, in the same order (Pause Snow, Theme, the weather presets, Cursor
-  Effect, Cursor Trail, Christmas Lights, Sleigh Bells, Mute, Fly Santa Now, Show an Event Now,
-  Play Mode, Clear Snow).
-- **Another season**: "Pause Autumn" / "Resume Autumn" (the season's name), "Lights" (its own
-  string of lights, the `lights` switch of its tuning), "Piles Up" (the `piles` switch), Mute, and
+- **Winter**: Pause Snow, Theme, the weather presets, Christmas Lights, Mute, Clear Snow. The
+  cursor effect, its trail, the bells, Santa and the events are in Preferences only. Play Mode has
+  no switch any more (`MenuAction::TogglePlay` is still handled, but no item sends it).
+- **Three levels** for every other season, least first (`season_level_names`, for example Drizzle,
+  Rain, Downpour). Picking one sets that season's amount (`season_level_amounts`); the tick shows
+  only while the amount is exactly a level's.
+- **Another season**: "Pause Autumn" / "Resume Autumn" (the season's name), the name of its own string under the menu bar
+  ("Leaf Garland", "Paper Lanterns", ... from `winter_festive::garland_for`; the `lights` switch of
+  its tuning, on to begin with), "Piles Up" (the `piles` switch), Mute, and
   "Clear Piles". "Piles Up" and "Clear Piles" are left out for a season whose `pile_height` is 0.
 - **No season**: only the Season submenu, Mute, and what every season has. There is nothing to
   pause, so a pause left over from a season is lifted when the season becomes None (otherwise the

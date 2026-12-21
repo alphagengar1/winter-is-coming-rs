@@ -356,3 +356,152 @@ mod tests {
         assert!(corner > 0.5 && far < 0.2);
     }
 }
+
+// MARK: Garland ornaments
+//
+// One for each season's string under the menu bar (see `garland.rs`). Each hangs from the top of
+// its canvas and is white or pale grey, so the sprite colour tints it; darker parts stay dark.
+
+fn polygon(pts: &[(f64, f64)]) -> Path {
+    let mut p = Path::new();
+    p.move_to(pts[0].0, pts[0].1);
+    for &(x, y) in &pts[1..] {
+        p.line_to(x, y);
+    }
+    p
+}
+
+/// Size of the leaf in points
+pub const LEAF: (f64, f64) = (12.0, 14.0);
+
+/// A leaf with pointed lobes, hung by its stem, tip down
+pub fn garland_leaf() -> Canvas {
+    let mut c = canvas(LEAF.0, LEAF.1);
+    let right = [(8.2, 11.4), (10.9, 12.2), (10.1, 9.5), (11.7, 7.5), (9.3, 6.6), (9.5, 3.8), (7.3, 4.7)];
+    let mut pts = vec![(6.0, 12.4)];
+    pts.extend(right);
+    pts.push((6.0, 0.8));
+    pts.extend(right.iter().rev().map(|&(x, y)| (12.0 - x, y)));
+    c.fill(&polygon(&pts), WHITE);
+    let vein = Rgba::gray(0.70, 1.0);
+    c.line(&[(6.0, 12.4), (6.0, 2.2)], vein, 0.5);
+    for (y, tip_x, tip_y) in [(9.2, 3.4, 10.6), (6.6, 3.2, 7.6)] {
+        c.line(&[(6.0, y), (6.0 + tip_x, tip_y)], vein, 0.4);
+        c.line(&[(6.0, y), (6.0 - tip_x, tip_y)], vein, 0.4);
+    }
+    c.line(&[(6.0, 12.2), (6.0, 13.8)], Rgba::rgb(0.55, 0.40, 0.26), 0.8);
+    c
+}
+
+/// Size of the pumpkin in points
+pub const PUMPKIN: (f64, f64) = (13.0, 13.0);
+
+/// A small carved pumpkin: ribbed body, dark eyes and a jagged grin, a green stem
+pub fn garland_pumpkin() -> Canvas {
+    let mut c = canvas(PUMPKIN.0, PUMPKIN.1);
+    c.fill(&RoundRect { x: 5.7, y: 9.8, w: 1.6, h: 2.8, r: 0.5 }, Rgba::rgb(0.42, 0.58, 0.26));
+    let side = Rgba::gray(0.86, 1.0);
+    c.ellipse(4.0, 5.4, 3.5, 4.3, side);
+    c.ellipse(9.0, 5.4, 3.5, 4.3, side);
+    c.ellipse(6.5, 5.5, 3.1, 4.7, WHITE);
+    let dark = Rgba(0.10, 0.05, 0.02, 0.92);
+    c.fill(&polygon(&[(3.3, 6.1), (5.5, 6.1), (4.4, 7.9)]), dark);
+    c.fill(&polygon(&[(7.5, 6.1), (9.7, 6.1), (8.6, 7.9)]), dark);
+    c.fill(&polygon(&[(3.2, 4.5), (4.6, 3.8), (5.6, 4.6), (6.5, 3.8), (7.4, 4.6), (8.4, 3.8), (9.8, 4.5), (8.6, 2.5), (6.5, 2.0), (4.4, 2.5)]), dark);
+    c
+}
+
+/// Size of the blossom in points
+pub const BLOSSOM: (f64, f64) = (12.0, 12.0);
+
+/// Five round petals. The yellow middle is a sprite of its own ([`garland_dot`]).
+pub fn garland_blossom() -> Canvas {
+    let mut c = canvas(BLOSSOM.0, BLOSSOM.1);
+    for k in 0..5 {
+        let a = std::f64::consts::FRAC_PI_2 + k as f64 * std::f64::consts::TAU / 5.0;
+        c.ellipse_rot(6.0 + 3.1 * a.cos(), 6.0 + 3.1 * a.sin(), 2.7, 2.1, WHITE, a);
+    }
+    c.ellipse(6.0, 6.0, 2.2, 2.2, Rgba::gray(0.90, 1.0));
+    c
+}
+
+/// A soft-edged round dot (4 x 4 pt)
+pub fn garland_dot() -> Canvas {
+    let mut c = canvas(4.0, 4.0);
+    c.ellipse(2.0, 2.0, 1.8, 1.8, WHITE);
+    c
+}
+
+/// Size of the paper lantern in points
+pub const LANTERN: (f64, f64) = (11.0, 17.0);
+
+/// A round paper lantern: dark caps, a ribbed paper body and a short tassel
+pub fn garland_lantern() -> Canvas {
+    let mut c = canvas(LANTERN.0, LANTERN.1);
+    let cap = Rgba::rgb(0.24, 0.19, 0.15);
+    c.line(&[(5.5, 3.6), (5.5, 0.6)], Rgba::rgb(0.80, 0.30, 0.24), 0.7);
+    c.fill(&RoundRect { x: 3.9, y: 3.2, w: 3.2, h: 1.3, r: 0.4 }, cap);
+    c.fill(&RoundRect { x: 3.6, y: 14.2, w: 3.8, h: 1.5, r: 0.4 }, cap);
+    // The paper, with its ribs showing as paler and darker bands
+    c.ellipse(5.5, 9.2, 4.9, 5.2, Rgba::gray(0.80, 1.0));
+    c.ellipse(5.5, 9.2, 3.6, 5.2, Rgba::gray(0.90, 1.0));
+    c.ellipse(5.5, 9.2, 2.2, 5.2, WHITE);
+    c.ellipse(5.5, 9.2, 0.7, 5.2, Rgba::gray(0.90, 1.0));
+    c
+}
+
+/// Size of the glass drop in points
+pub const DROP: (f64, f64) = (7.0, 11.0);
+
+/// A drop of glass: pointed where it hangs, round below, with a bright spot
+pub fn garland_drop() -> Canvas {
+    let mut c = canvas(DROP.0, DROP.1);
+    let glass = Rgba::gray(0.80, 0.95);
+    let mut body = Path::new();
+    body.move_to(3.5, 10.6).quad_to(3.9, 7.6, 6.2, 4.4).quad_to(7.2, 0.6, 3.5, 0.5).quad_to(-0.2, 0.6, 0.8, 4.4).quad_to(3.1, 7.6, 3.5, 10.6);
+    c.fill(&body, glass);
+    c.ellipse_rot(2.4, 3.6, 0.8, 1.5, WHITE, 0.3);
+    c
+}
+
+/// Size of the flag in points
+pub const FLAG: (f64, f64) = (13.0, 14.0);
+
+/// A paper flag: a triangle pointing down, folded over the cord along its top edge
+pub fn garland_flag() -> Canvas {
+    let mut c = canvas(FLAG.0, FLAG.1);
+    c.fill(&polygon(&[(0.6, 13.2), (12.4, 13.2), (6.5, 0.8)]), WHITE);
+    c.fill(&RoundRect { x: 0.6, y: 12.0, w: 11.8, h: 1.4, r: 0.0 }, Rgba::gray(0.80, 1.0));
+    c
+}
+
+/// Size of the heart in points
+pub const HEART: (f64, f64) = (11.0, 10.0);
+
+/// A heart with a small bright spot
+pub fn garland_heart() -> Canvas {
+    let mut c = canvas(HEART.0, HEART.1);
+    let body = Rgba::gray(0.90, 1.0);
+    c.ellipse(3.3, 6.7, 2.9, 2.9, body);
+    c.ellipse(7.7, 6.7, 2.9, 2.9, body);
+    c.fill(&polygon(&[(0.75, 5.3), (5.5, 7.4), (10.25, 5.3), (5.5, 0.5)]), body);
+    c.ellipse_rot(2.9, 7.6, 1.1, 0.7, WHITE, 0.6);
+    c
+}
+
+/// Size of the star in points
+pub const STAR: (f64, f64) = (12.0, 12.0);
+
+/// A five-pointed star
+pub fn garland_star() -> Canvas {
+    let mut c = canvas(STAR.0, STAR.1);
+    let pts: Vec<(f64, f64)> = (0..10)
+        .map(|k| {
+            let a = std::f64::consts::FRAC_PI_2 + k as f64 * std::f64::consts::TAU / 10.0;
+            let r = if k % 2 == 0 { 5.6 } else { 2.4 };
+            (6.0 + r * a.cos(), 6.0 + r * a.sin())
+        })
+        .collect();
+    c.fill(&polygon(&pts), WHITE);
+    c
+}

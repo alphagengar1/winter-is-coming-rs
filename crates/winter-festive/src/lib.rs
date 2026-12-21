@@ -11,8 +11,10 @@
 pub mod art;
 pub mod controller;
 pub mod draw;
+pub mod garland;
 pub mod raster;
 pub mod xform;
 
 pub use controller::{companion_offset, CursorState, Festive, FestiveAudio, World, BASE_SCALE, BELL_VARIANTS, FLYOVER_SIZE};
+pub use garland::{garland_for, Garland, GarlandArt, Link, Ornament};
 pub use draw::{DisplayView, FestiveArt, StatusBulb, StatusGlow, DONE_BLINK, STATUS_STRAND};

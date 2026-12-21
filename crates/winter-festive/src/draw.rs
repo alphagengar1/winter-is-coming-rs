@@ -9,6 +9,7 @@
 
 use crate::art;
 use crate::controller::{Festive, BASE_SCALE, FLYOVER_SIZE};
+use crate::garland::{self, GarlandArt};
 use crate::raster::Canvas;
 use crate::xform::Affine;
 use winter_core::{lights, AppSettings, CursorCompanion, CursorPreset, LightMode, Rect, SeededRng, SurfaceManager, WandererMode, WindField};
@@ -57,7 +58,7 @@ pub enum StatusGlow {
 }
 
 /// How bright bulb `index` is at `time`
-fn twinkle(index: usize, time: f64) -> f64 {
+pub(crate) fn twinkle(index: usize, time: f64) -> f64 {
     // Steady: only a slow, gentle drift. The lights flicker only when a Claude card needs you.
     let n = ((lights::brightness(index, time) - 0.775) / 0.225).clamp(0.0, 1.0);
     0.85 + 0.15 * n
@@ -66,7 +67,7 @@ fn twinkle(index: usize, time: f64) -> f64 {
 /// Seconds the strand flickers when a Claude card pops up
 pub const ALERT_SECS: f64 = 5.0;
 /// Warm incandescent light, mixed into every halo for the Christmas glow
-const WARM_GLOW: [f64; 3] = [1.0, 0.72, 0.38];
+pub(crate) const WARM_GLOW: [f64; 3] = [1.0, 0.72, 0.38];
 
 /// Seconds the strand shows a finished session (or an error) before it fades back
 pub const DONE_BLINK: f64 = 6.0;
@@ -162,53 +163,10 @@ pub struct FestiveArt {
     pub light_glow: u16,
     pub solid: u16,
     pub frost: [u16; 3],
+    /// The ornaments of the other seasons' strings
+    pub garland: GarlandArt,
 }
 
-const MULTI: [[f64; 3]; 5] = [[1.0, 0.25, 0.22], [0.25, 0.85, 0.35], [1.0, 0.78, 0.25], [0.3, 0.55, 1.0], [1.0, 0.45, 0.75]];
-const WARM: [f64; 3] = [1.0, 0.84, 0.55];
-
-// The colours that go with the other seasons. A string repeats its list bulb by bulb, so a colour
-// written twice shows twice as often.
-const PUMPKIN: [f64; 3] = [1.0, 0.44, 0.08];
-const PURPLE: [f64; 3] = [0.58, 0.26, 0.92];
-const MOSS: [f64; 3] = [0.50, 0.68, 0.22];
-const HARVEST_AMBER: [f64; 3] = [1.0, 0.72, 0.16];
-/// Autumn and Halloween: pumpkin orange and deep purple, with a moss green and an amber between
-const HARVEST: [[f64; 3]; 6] = [PUMPKIN, PURPLE, HARVEST_AMBER, PUMPKIN, PURPLE, MOSS];
-
-const HEART_PINK: [f64; 3] = [1.0, 0.48, 0.70];
-const HEART_RED: [f64; 3] = [1.0, 0.14, 0.20];
-const SOFT_WHITE: [f64; 3] = [1.0, 0.90, 0.88];
-/// Valentine's Day: pink, red and a soft white
-const HEARTS: [[f64; 3]; 3] = [HEART_PINK, HEART_RED, SOFT_WHITE];
-
-const GOLD: [f64; 3] = [1.0, 0.74, 0.20];
-const WARM_WHITE: [f64; 3] = [1.0, 0.93, 0.80];
-const CHAMPAGNE: [f64; 3] = [0.97, 0.83, 0.60];
-/// New Year: gold and warm white in turn, and one bulb in seven champagne
-const GALA: [[f64; 3]; 7] = [GOLD, WARM_WHITE, GOLD, WARM_WHITE, GOLD, CHAMPAGNE, WARM_WHITE];
-
-const BLOSSOM_PINK: [f64; 3] = [1.0, 0.66, 0.80];
-const PETAL_WHITE: [f64; 3] = [1.0, 0.96, 0.95];
-const PALE_GREEN: [f64; 3] = [0.70, 0.93, 0.62];
-const LILAC: [f64; 3] = [0.82, 0.68, 1.0];
-/// Spring: soft pink, white and pale green, and one bulb in seven lilac
-const BLOSSOM: [[f64; 3]; 7] = [BLOSSOM_PINK, PETAL_WHITE, PALE_GREEN, BLOSSOM_PINK, PETAL_WHITE, LILAC, PALE_GREEN];
-
-/// The colours a string in `mode` repeats, bulb by bulb. Winter's two choices are what they
-/// always were: warm white is one colour, and everything else that is not a season's own list
-/// (multicoloured, and "off" while a Claude status lights the strand) uses the five colours.
-fn palette(mode: LightMode) -> &'static [[f64; 3]] {
-    match mode {
-        LightMode::Warm => std::slice::from_ref(&WARM),
-        LightMode::Off | LightMode::Multi => &MULTI,
-        LightMode::Harvest => &HARVEST,
-        LightMode::Hearts => &HEARTS,
-        LightMode::Gala => &GALA,
-        LightMode::Blossom => &BLOSSOM,
-    }
-}
-const WIRE: [f64; 4] = [0.10, 0.22, 0.13, 0.9];
 const REIN: [f64; 3] = [0.36, 0.22, 0.12];
 /// Reins run from Santa's mitten along both harnesses
 const REIN_PTS: [(f64, f64); 3] = [(-16.5, -2.6), (23.2, 1.2), (47.2, 1.2)];
@@ -217,12 +175,12 @@ const LEG_X: [f64; 4] = [-5.6, -3.4, 4.2, 6.2];
 /// Side of the frost pattern at full growth (pt)
 const FROST_SIZE: f64 = 100.0;
 
-fn rgba(r: f64, g: f64, b: f64, a: f64) -> [u8; 4] {
+pub(crate) fn rgba(r: f64, g: f64, b: f64, a: f64) -> [u8; 4] {
     let q = |v: f64| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
     [q(r), q(g), q(b), q(a)]
 }
 
-fn put(sink: &mut dyn SpriteSink, mut s: Sprite, tex: u16, layer: u8, color: [u8; 4]) {
+pub(crate) fn put(sink: &mut dyn SpriteSink, mut s: Sprite, tex: u16, layer: u8, color: [u8; 4]) {
     if tex == NO_SLOT {
         return;
     }
@@ -255,6 +213,7 @@ impl FestiveArt {
             light_glow: reg(sink, "festive.lightglow", art::light_glow()),
             solid: reg(sink, "festive.solid", art::solid()),
             frost,
+            garland: GarlandArt::register(sink),
         }
     }
 
@@ -374,95 +333,10 @@ impl FestiveArt {
         } else {
             (d.min_x + 10.0, d.max_x() - 10.0)
         };
+        // Every season has its own string; what it does is the same for all of them
+        let string = garland::garland_for(s.season);
         for pass in 0..3 {
-            self.light_string(sink, s, v.time, wind, pass, min_x, max_x, d.max_y() - top, 0, glow, alert, |_| true);
-        }
-    }
-
-    /// One string from `min_x` to `max_x` hanging from `y`. Pass 0 pushes the glows, 1 the wires, 2
-    /// the bulbs, which keeps the SpriteKit z order (glow 8, wire 8.5, bulb 9).
-    #[allow(clippy::too_many_arguments)]
-    fn light_string(
-        &self,
-        sink: &mut dyn SpriteSink,
-        s: &AppSettings,
-        time: f64,
-        wind: f64,
-        pass: u8,
-        min_x: f64,
-        max_x: f64,
-        y: f64,
-        seed_index: usize,
-        glow: StatusGlow,
-        alert: Option<f64>,
-        visible: impl Fn(f64) -> bool,
-    ) {
-        let spacing = s.light_spacing.max(4.0);
-        let n = lights::count(max_x - min_x, spacing);
-        let colours = palette(s.lights);
-        let mut prev: Option<(f64, f64)> = None;
-        for i in 0..=n {
-            let offset = i as f64 * spacing;
-            let x = min_x + offset;
-            if x > max_x || !visible(x) {
-                prev = None;
-                continue;
-            }
-            // The string stirs a little in the wind
-            let sway = (time * 1.3 + i as f64 * 0.7).sin() * (0.4 + wind.abs() / 60.0).min(1.6);
-            let p = (x + sway, y - 1.0 - lights::sag(offset));
-            let base = colours[(i + seed_index) % colours.len()];
-            let own = twinkle(i + seed_index * 31, time);
-            // A status recolours the bulb and gives it a bigger, stronger halo
-            let (col, level, halo) = match glow.bulb(i, n, base, own, time) {
-                Some(b) => (b.color, b.level * s.light_brightness.max(1.0), Some(b.glow)),
-                None => (base, own * s.light_brightness, None),
-            };
-            // A card just popped up: every bulb flickers hard between the event's two colours
-            let (col, level, halo) = match alert {
-                Some(_) => {
-                    // Neighbouring bulbs take the two colours, and they swap a few times a second
-                    let pal = glow.alert_colors();
-                    let pick = ((time * 4.0) as usize + i) % 2;
-                    (pal[pick], 1.0, Some(1.0))
-                }
-                None => (col, level, halo),
-            };
-            match pass {
-                0 => {
-                    let (size, alpha) = match halo {
-                        // An event: a halo up to twice the usual size and nearly opaque at its core
-                        Some(h) => (40.0 + 14.0 * h, (0.45 + 0.25 * h).min(0.75)),
-                        None => (50.0, (0.95 * level).min(1.0)),
-                    };
-                    // Every halo leans warm, like old incandescent Christmas bulbs
-                    let w = if halo.is_some() { 0.15 } else { 0.4 };
-                    let gc = [0, 1, 2].map(|k| col[k] * (1.0 - w) + WARM_GLOW[k] * w);
-                    // Glows blend normally, not additively: the overlay is transparent, and light added
-                    // with zero alpha is dropped when the window is composited, so additive halos
-                    // never reached the screen
-                    let g = Sprite::new(p.0 as f32, (p.1 - 4.0) as f32, size as f32, size as f32, 0, 0);
-                    put(sink, g, self.light_glow, layer::FRONT, rgba(gc[0], gc[1], gc[2], alpha));
-                    // A soft warm haze shared along the strand
-                    let haze = Sprite::new(p.0 as f32, (p.1 - 6.0) as f32, 70.0, 56.0, 0, 0);
-                    put(sink, haze, self.light_glow, layer::FRONT, rgba(WARM_GLOW[0], WARM_GLOW[1], WARM_GLOW[2], 0.3 * level.min(1.0)));
-                }
-                1 => {
-                    if let Some(q) = prev {
-                        let (dx, dy) = (p.0 - q.0, p.1 - q.1);
-                        let node = Affine::node((p.0 + q.0) / 2.0, (p.1 + q.1) / 2.0, dy.atan2(dx), 1.0, 1.0);
-                        put(sink, node.sprite(dx.hypot(dy), 0.8, (0.5, 0.5)), self.solid, layer::FRONT, rgba(WIRE[0], WIRE[1], WIRE[2], WIRE[3]));
-                    }
-                }
-                _ => {
-                    // colorBlendFactor 0.85 on a white bulb: 15 % white, 85 % the bulb colour
-                    let t = |c: f64| 0.15 + 0.85 * c;
-                    let node = Affine::node(p.0, p.1, sway * 0.05, 1.0, 1.0);
-                    let color = rgba(t(col[0]), t(col[1]), t(col[2]), (0.55 + 0.45 * level).min(1.0));
-                    put(sink, node.sprite(5.0, 7.5, (0.5, 0.95)), self.bulb, layer::FRONT, color);
-                }
-            }
-            prev = Some(p);
+            garland::hang(string, self, sink, s, v.time, wind, pass, min_x, max_x, d.max_y() - top, 0, glow, alert, |_| true);
         }
     }
 

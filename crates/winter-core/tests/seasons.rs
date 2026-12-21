@@ -93,7 +93,7 @@ fn an_old_settings_file_loads_as_before_and_as_winter_picked_by_hand() {
     };
     assert_eq!(s, expected);
     assert_eq!(s.birthday(), None);
-    assert_eq!(s.season_tuning.get(Season::Autumn), SeasonTuning { amount: 1.0, size: 1.0, speed: 1.0, wind: 1.0, piles: true, lights: false });
+    assert_eq!(s.season_tuning.get(Season::Autumn), SeasonTuning { amount: 1.0, size: 1.0, speed: 1.0, wind: 1.0, piles: true, lights: true });
 }
 
 #[test]
@@ -153,7 +153,7 @@ fn season_numbers_and_impossible_birthdays_are_put_right() {
     let s = AppSettings::decode(Some(
         br#"{"seasonTuning":{"spring":{"amount":50,"size":0.1,"speed":9,"wind":-4},"rain":{"amount":0}},"birthdayMonth":13,"birthdayDay":5}"#,
     ));
-    assert_eq!(s.season_tuning.spring, SeasonTuning { amount: 2.0, size: 0.6, speed: 1.8, wind: 0.0, piles: true, lights: false });
+    assert_eq!(s.season_tuning.spring, SeasonTuning { amount: 2.0, size: 0.6, speed: 1.8, wind: 0.0, piles: true, lights: true });
     assert_eq!(s.season_tuning.rain.amount, 0.3);
     assert_eq!((s.birthday_month, s.birthday_day), (0, 0));
 

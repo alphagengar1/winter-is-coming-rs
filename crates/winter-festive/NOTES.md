@@ -27,6 +27,26 @@ the festive parts of `SnowModel.swift` and `SnowScene.swift`. Pure Rust. It draw
   bar height of that screen (`screen.frame.maxY - screen.visibleFrame.maxY`). Swift uses 24 if it is unknown.
 - `companion_offset`, `BASE_SCALE`, `FLYOVER_SIZE`, `BELL_VARIANTS` (8) are the Swift constants.
 
+## The string under the menu bar (`garland.rs`)
+
+Every season has one, and all of them are the same thing underneath.
+
+- **The base** is the `Garland` trait plus `hang`. `hang` does what every string does: lays the
+  ornaments along the top, sags and stirs them, gives each its colour and shimmer, and changes them
+  for Claude (`StatusGlow`: amber for a waiting permission, blue for a question, green and gold when
+  done, red on an error; a new card makes the whole string flicker and swing). With the string off,
+  a short piece still shows while Claude has news. None of this is written twice.
+- **A season's string** is an `impl Garland` that overrides only how it looks: `draw_ornament`,
+  `link` or `draw_link` (the cord), `palette`, `spacing`, `resting_glow` (0 for things that give no
+  light, like leaves and flags), `glow_tint`, `reach`. Everything it leaves alone is the base's.
+- `ChristmasLights` overrides nothing but its name and colours: it is the base as it stands, and
+  its sprites are pinned in `tests/lights.rs`.
+- The others: `LeafGarland` (Autumn), `BlossomVine` (Spring), `PaperLanterns` (Summer), `Raindrops`
+  (Rain), `Bunting` (Confetti), `JackOLanterns` (Halloween), `HeartString` (Valentine's Day),
+  `GoldStars` (New Year). `garland_for(season)` picks one; the menu shows its `name()`.
+- To add one: draw a white ornament in `art.rs`, add its slot to `GarlandArt`, write the `impl`,
+  add a line to `garland_for`. `tests/garland.rs` then checks it reacts to Claude like the rest.
+
 ## Layers and blending
 
 | What | Swift z | Layer |

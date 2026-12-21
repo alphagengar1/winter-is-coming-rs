@@ -202,7 +202,7 @@ fn drawing_registers_art_once_and_pushes_expected_sprites() {
     let mut s = Sim::new();
     let mut sink = RecordingSink::default();
     let art = FestiveArt::register(&mut sink);
-    assert_eq!(sink.slots.len(), 12); // 12 festive textures
+    assert_eq!(sink.slots.len(), 21); // 12 festive textures and 9 garland ornaments
     let atlas_bytes: u32 = sink.slots.iter().map(|(_, w, h)| w * h * 4).sum();
     assert!(atlas_bytes < 340_000, "festive art uses {atlas_bytes} bytes");
 
