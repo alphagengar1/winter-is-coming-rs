@@ -3,7 +3,8 @@
 //! Almost all of it is fine powder: tiny specks with strong air drag that drift, spread and fade within
 //! a couple of seconds, settling on whatever surface they reach first. Now and then a compact fragment
 //! breaks off; it falls fast and lands with a small puff. Cursor-trail particles ride in the same
-//! system: weightless, short-lived, and they never settle.
+//! system: weightless, short-lived, and they never settle. So do the droplets of a rain splash: they
+//! jump up, fall back and are gone in under half a second.
 //!
 //! Storage has a fixed capacity, so stepping never allocates.
 
@@ -39,6 +40,9 @@ impl Grain {
         // Trail particles fade over their whole life; a sparkle is brightest the moment it appears
         let start = if self.kind == PowderSystem::FRAGMENT_KIND {
             0.9
+        } else if self.kind == PowderSystem::SPLASH_KIND {
+            // A splash droplet fades over the second half of its short life
+            0.5
         } else if self.kind >= PowderSystem::SPARKLE_KIND {
             0.05
         } else {
@@ -68,6 +72,10 @@ impl PowderSystem {
     pub const SPARKLE_KIND: u8 = 2;
     pub const TRAIL_FLAKE_KIND: u8 = 3;
     pub const GLOW_KIND: u8 = 4;
+    /// A droplet thrown up where a raindrop lands. It is not a trail particle: see `emit_splash`.
+    pub const SPLASH_KIND: u8 = 5;
+    /// How hard a splash droplet is pulled back down (px/s²)
+    const SPLASH_GRAVITY: f64 = 600.0;
     /// Snow area (px²) carried by one powder particle unless a batch is too big for the budget
     pub const BASE_GRAIN: f64 = 2.5;
 
@@ -248,6 +256,42 @@ impl PowderSystem {
         });
     }
 
+    /// A raindrop hit a surface at (x, y): two or three droplets jump up and out, fall back under
+    /// gravity and are gone in about a third of a second. They carry nothing, ignore the wind and
+    /// never land or add to a pile. Their picture number (`variant`) is always 0.
+    pub fn emit_splash(&mut self, x: f64, y: f64) {
+        let n = 2 + self.rng.below(2);
+        for _ in 0..n {
+            if self.grains.len() >= self.capacity {
+                return;
+            }
+            let rng = &mut self.rng;
+            let side = if rng.unit() < 0.5 { -1.0 } else { 1.0 };
+            let vx = side * rng.range(20.0, 70.0);
+            let vy = rng.range(40.0, 110.0);
+            let size = rng.range(0.6, 1.1);
+            let alpha = rng.range(0.5, 0.8);
+            let life = rng.range(0.25, 0.4);
+            self.grains.push(Grain {
+                x,
+                y,
+                vx,
+                vy,
+                size,
+                alpha,
+                age: 0.0,
+                life,
+                mass: 0.0,
+                rot: 0.0,
+                rot_speed: 0.0,
+                kind: Self::SPLASH_KIND,
+                variant: 0,
+                source: i64::MIN,
+                ignore_until: 0.0,
+            });
+        }
+    }
+
     pub fn remove_all(&mut self) {
         self.dispersed_mass += self.grains.iter().map(|g| g.mass).sum::<f64>();
         self.grains.clear();
@@ -268,6 +312,13 @@ impl PowderSystem {
             if g.age >= g.life {
                 self.dispersed_mass += g.mass;
                 self.grains.swap_remove(i);
+                continue;
+            }
+            if g.kind == Self::SPLASH_KIND {
+                // Splash droplet: thrown up, pulled back down, no wind, and it never lands
+                g.vy -= Self::SPLASH_GRAVITY * dt;
+                g.x += g.vx * dt;
+                g.y += g.vy * dt;
                 continue;
             }
             let frag = g.kind == Self::FRAGMENT_KIND;
