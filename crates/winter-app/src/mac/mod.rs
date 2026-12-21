@@ -55,6 +55,8 @@ pub struct Launch {
     pub smoke_settings: Option<String>,
     /// With a smoke test: show this season for the run, whatever the settings and the calendar say
     pub smoke_season: Option<Season>,
+    /// With a smoke test: treat it as after dark for the run, whatever the clock says (fireflies)
+    pub smoke_night: bool,
 }
 
 /// A season by the name the command line uses: its display name in lower case, with "valentines"
@@ -137,6 +139,7 @@ pub fn main(args: Vec<String>) -> i32 {
         }),
         smoke_settings: value(&args, "--settings").map(str::to_string),
         smoke_season,
+        smoke_night: args.iter().any(|a| a == "--night"),
     };
 
     let ns_app = NSApplication::sharedApplication(mtm);

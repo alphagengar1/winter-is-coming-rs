@@ -1,6 +1,7 @@
 //! What one display shows of the season: the things in the air, the loose bits, the piles.
 //! `App::frame` and the snapshot tool both draw through here, so they cannot drift apart.
 
+use winter_render::looks::FireflyLook;
 use winter_render::{Frame, SeasonLook};
 
 use crate::model::SnowModel;
@@ -27,4 +28,9 @@ pub fn draw_falling(f: &mut Frame, model: &SnowModel, id: i64, look: Option<&Sea
             }
         }
     }
+}
+
+/// Draw the fireflies on display `id`, over what falls. Only called in a season that has them.
+pub fn draw_fireflies(f: &mut Frame, model: &SnowModel, id: i64, look: &FireflyLook, light: bool) {
+    f.fireflies(model.fireflies(id), look, light);
 }

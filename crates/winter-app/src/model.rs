@@ -8,7 +8,7 @@
 use std::time::Instant;
 
 use winter_core::{
-    AppSettings, AtmosEvent, BellEvent, DisplayInfo, FlakeEnvironment, FlakeSystem, PowderSystem, QualityGovernor,
+    AppSettings, AtmosEvent, BellEvent, DisplayInfo, FireflySystem, FlakeEnvironment, FlakeSystem, PowderSystem, QualityGovernor,
     Rect, Season, SnowPreset, SurfaceManager, VanishDecision, Weather, WeatherParams, WeatherTuning, WindField, WindowInfo,
 };
 use winter_festive::{CursorState, Festive, World};
@@ -59,6 +59,8 @@ pub struct DisplayState {
     pub env: FlakeEnvironment,
     /// Play Mode snowballs that live on this display
     pub play: PlayController,
+    /// Summer's fireflies on this display. Made once; only stepped while the season has them.
+    pub fireflies: FireflySystem,
 }
 
 impl DisplayState {
@@ -69,7 +71,14 @@ impl DisplayState {
         let mut env = FlakeEnvironment::new(rect.width, rect.height);
         env.min_x = rect.min_x;
         env.min_y = rect.min_y;
-        Self { id, rect, flakes: FlakeSystem::new(cap, seed), env, play: PlayController::new(id, rect, seed ^ 0x5B) }
+        Self {
+            id,
+            rect,
+            flakes: FlakeSystem::new(cap, seed),
+            env,
+            play: PlayController::new(id, rect, seed ^ 0x5B),
+            fireflies: FireflySystem::new(48, seed ^ 0xF1),
+        }
     }
 }
 
@@ -106,6 +115,8 @@ pub struct SnowModel {
     /// The season showing, and its numbers
     spec: &'static SeasonSpec,
     play_mode: bool,
+    /// After dark, for the fireflies (the app sets it from the clock)
+    night: bool,
 
     /// Cursor position and smoothed velocity (`CursorTracker`)
     pub cursor: CursorState,
@@ -162,6 +173,7 @@ impl SnowModel {
             settings,
             spec: winter_seasons::spec(Season::Winter),
             play_mode: false,
+            night: false,
             cursor: CursorState::default(),
             cursor_started: false,
             typing_acc: 0.0,
@@ -230,6 +242,22 @@ impl SnowModel {
     pub fn play_mode(&self) -> bool {
         self.play_mode
     }
+    /// Whether it is after dark, for the fireflies
+    pub fn night(&self) -> bool {
+        self.night
+    }
+    /// Day or night. At night a season with fireflies brings them out; by day they leave gently.
+    pub fn set_night(&mut self, on: bool) {
+        self.night = on;
+    }
+    /// Whether the season showing has fireflies
+    pub fn has_fireflies(&self) -> bool {
+        self.spec.fireflies
+    }
+    /// The fireflies on display `id`, for drawing
+    pub fn fireflies(&self, id: i64) -> &[winter_core::Firefly] {
+        self.display(id).map_or(&[], |d| d.fireflies.flies())
+    }
 
     // MARK: Settings
 
@@ -272,6 +300,11 @@ impl SnowModel {
     /// The weather's tuning must already be the new season's (`apply` sees to that).
     fn set_season(&mut self, season: Season) {
         let spec = winter_seasons::spec(season);
+        if self.spec.fireflies && !spec.fireflies {
+            for d in &mut self.displays {
+                d.fireflies.clear();
+            }
+        }
         self.spec = spec;
         self.clear_all();
         self.weather.set_override(spec.weather, true);
@@ -510,6 +543,15 @@ impl SnowModel {
             // Rain: a few droplets jump where each streak landed (nothing is recorded for snow)
             for (x, y) in d.flakes.drain_landings() {
                 self.powder.emit_splash(x, y);
+            }
+        }
+        if self.spec.fireflies {
+            // The season's amount: `effective_settings` puts it in `density` for every season but winter
+            let amount = self.settings.density;
+            for d in &mut self.displays {
+                let n = if self.night { FireflySystem::target_for(amount, d.rect.width, d.rect.height) } else { 0 };
+                d.fireflies.set_target(n);
+                d.fireflies.step(dt, d.rect);
             }
         }
         self.powder.step(dt, self.time, &self.wind, &mut self.surfaces);
@@ -889,6 +931,40 @@ mod tests {
         m.set_displays(&[DisplayInfo::new(1, Rect::new(0.0, 0.0, 1280.0, 760.0)), DisplayInfo::new(2, Rect::new(1280.0, 0.0, 800.0, 600.0))]);
         run(&mut m, &mut h, 5);
         assert!(m.displays.iter().all(|d| d.flakes.count() == 0));
+    }
+
+    #[test]
+    fn summer_fireflies_come_out_at_night_and_leave_by_day() {
+        let mut h = host();
+        let mut m = SnowModel::new(&display(), &mut h, SnowPreset::Storm, 7, 10.0);
+        m.apply(&AppSettings { season: Season::Summer, ..AppSettings::default() });
+        assert!(m.has_fireflies());
+        run(&mut m, &mut h, 20);
+        assert_eq!(m.displays[0].fireflies.count(), 0, "none by day");
+        m.set_night(true);
+        run(&mut m, &mut h, 20);
+        assert!(m.displays[0].fireflies.count() >= 5, "{} flies at night", m.displays[0].fireflies.count());
+        m.set_night(false);
+        run(&mut m, &mut h, 30);
+        assert_eq!(m.displays[0].fireflies.count(), 0, "gone by day");
+        // Leaving summer takes them all at once
+        m.set_night(true);
+        run(&mut m, &mut h, 20);
+        m.apply(&AppSettings::default());
+        assert_eq!(m.displays[0].fireflies.count(), 0);
+    }
+
+    #[test]
+    fn winter_never_steps_the_fireflies() {
+        let mut h = host();
+        let mut m = SnowModel::new(&display(), &mut h, SnowPreset::Storm, 7, 10.0);
+        m.apply(&AppSettings::default());
+        m.set_night(true);
+        run(&mut m, &mut h, 20);
+        assert!(!m.has_fireflies());
+        let f = &m.displays[0].fireflies;
+        assert_eq!((f.count(), f.target()), (0, 0));
+        assert!(m.fireflies(1).is_empty());
     }
 
     #[test]

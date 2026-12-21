@@ -16,10 +16,11 @@ use objc2_app_kit::{
 use objc2_foundation::{NSProcessInfo, NSString, NSTimer};
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
 use winter_audio::BellAudio;
-use winter_core::{AppSettings, AtmosEvent, BellEvent, CursorPreset, DisplayInfo, LightMode, Season, SnowPreset, SurfaceManager, Theme, TrailStyle};
+use winter_core::{AppSettings, AtmosEvent, BellEvent, CursorPreset, DisplayInfo, FireflySystem, LightMode, Season, SnowPreset, SurfaceManager, Theme, TrailStyle};
 use winter_festive::{DisplayView, FestiveArt};
 use winter_platform::{displays_into, mac::displays::screen_for, DockTracker, SuspendReasons, SystemEvent};
 use winter_play::PlayArt;
+use winter_render::looks::FireflyLook;
 use winter_render::{builtin, layer, Gpu, SeasonLook, Sprite, SpriteSink};
 
 use super::claude::Claude;
@@ -267,6 +268,8 @@ pub struct App {
     /// How the season showing is drawn (`None`: winter, or no season), and which season that is for
     look: Option<SeasonLook>,
     look_for: Option<Season>,
+    /// How fireflies are drawn; made the first time a season with fireflies shows
+    firefly_look: Option<FireflyLook>,
     /// The season whose hat the pet wears
     hat_for: Season,
     /// No season: the displays whose big layer has been drawn empty, each with the ticks since
@@ -354,6 +357,7 @@ impl App {
             pet_ground: None,
             look: None,
             look_for: None,
+            firefly_look: None,
             // The corner starts with the Santa cap on
             hat_for: Season::Winter,
             idle_big: Vec::new(),
@@ -375,6 +379,7 @@ impl App {
             self.save();
         }
         self.apply();
+        self.update_night();
         self.setup_menu();
         let s = self.system_suspended();
         self.set_suspended(s);
@@ -454,6 +459,10 @@ impl App {
                     super::season_word(Season::for_date(t.month, t.day, self.settings.birthday()))
                 ),
                 None => println!("smoke: the date could not be read"),
+            }
+            if self.model.has_fireflies() {
+                let flies: usize = self.display_buf.iter().map(|d| self.model.fireflies(d.id).len()).sum();
+                println!("smoke: fireflies: night {}, {flies} out", self.model.night());
             }
             let items = season_items(season);
             println!(
@@ -537,6 +546,13 @@ impl App {
         calendar::today().and_then(|t| calendar::season_change(&self.settings, t))
     }
 
+    /// After dark or not, for the fireflies: from the clock, or forced for a `--smoke --night` run
+    fn update_night(&mut self) {
+        let night = (self.launch.smoke.is_some() && self.launch.smoke_night)
+            || calendar::today().is_some_and(|t| FireflySystem::dark_hour(t.hour));
+        self.model.set_night(night);
+    }
+
     // MARK: Pausing
 
     fn hidden(&self) -> bool {
@@ -591,6 +607,7 @@ impl App {
 
     fn periodic(&mut self) {
         self.check_auto_pause();
+        self.update_night();
         // A new day may bring a new season; it is saved and applied like any other change
         if let Some(season) = self.calendar_season() {
             let mut s = self.settings.clone();
@@ -753,6 +770,10 @@ impl App {
             self.look_for = Some(season);
         }
         scene::draw_falling(&mut f, model, id, self.look.as_ref(), light);
+        if model.has_fireflies() {
+            let look = self.firefly_look.get_or_insert_with(|| winter_seasons::firefly_look(&mut f));
+            scene::draw_fireflies(&mut f, model, id, look, light);
+        }
         // Outside winter a frame can be empty (nothing in the air, nothing on the ground). After a
         // pause the layer may still hold its old picture, so that frame is drawn all the same.
         let wiping = season != Season::Winter && self.wipe.contains(&id);

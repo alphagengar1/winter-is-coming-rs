@@ -57,9 +57,8 @@ pet is drawn by the app): the row at 8 times its size on dark and on light, then
 Nothing falls and nothing piles (`fall: None`, `weather: None`, `pile_height: 0`); `fireflies: true`.
 `look()` is still `None`. `firefly_look(sink) -> FireflyLook` draws the glow picture in code (a
 round bell that fades to nothing at its edge, 24 x 24 = 576 pixels) and registers it as
-`"summer.glow"`; calling it again gives the same slot. The crate's front page (`lib.rs`) does not
-hand `firefly_look` on yet, so `tests/summer.rs` and the example build `src/summer.rs` in directly;
-once `lib.rs` re-exports it, use that and drop the `#[path]` lines.
+`"summer.glow"`; calling it again gives the same slot. `lib.rs` hands it on as
+`winter_seasons::firefly_look` (with `GLOW_SIDE`); the app calls it the first time summer shows.
 
     cargo run -p winter-seasons --example firefly_demo -- <out dir>
 

@@ -480,7 +480,7 @@ impl Preferences {
             b.toggle("Show the tray of sessions above the pet", flag!(claude_cards)),
             b.toggle("Play a sound when Claude needs you or is done", flag!(claude_sounds)),
             b.toggle("Control-Shift-Y allows and Control-Shift-N denies the newest request", flag!(claude_hotkeys)),
-            b.toggle("Show the Claude pet (Clawd) in a Santa cap", flag!(claude_snowman)),
+            b.toggle("Show the Claude pet (Clawd) in the season's hat", flag!(claude_snowman)),
             b.slider("Pet size:", num!(claude_pet_size), 64.0, 160.0, "Small", "Large"),
         ];
         let mut claude = claude;
