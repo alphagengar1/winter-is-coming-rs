@@ -108,14 +108,10 @@ tests only cover the decisions (which season, which menu items, which tag).
 - [ ] Push a window halfway off the left, right and bottom of the screen: snow only builds on the visible part.
 - [ ] Maximize a window: almost nothing falls behind it and CPU use drops.
 
-## Dock (needs Accessibility permission)
+## Dock
 
-- [ ] Bottom Dock: snow builds along the top of the icon area.
-- [ ] Move the Dock to the left, then the right (System Settings → Desktop & Dock): a small cap of snow builds on top of it.
-- [ ] Turn on auto-hide: the snow disappears with the Dock and is back, unchanged, when the Dock reappears.
-- [ ] Open and quit an app so the Dock grows and shrinks: the snow stays; only the trimmed ends fall.
-- [ ] Change the Dock size slider: same.
-- [ ] Turn on magnification and sweep the cursor along the Dock: the snow is not thrown off.
+- [ ] The Dock never gets snow, at the bottom or at a side, shown or hidden. Flakes fall past it to the bottom of the screen.
+- [ ] The app never asks for Accessibility access.
 
 ## Multiple displays
 
@@ -126,7 +122,6 @@ tests only cover the decisions (which season, which menu items, which tag).
 - [ ] Leave a window straddling two displays: its pile shows on both halves.
 - [ ] Unplug the second display: the main one carries on. Plug it back in: snow starts there again.
 - [ ] Change a display's resolution: snow continues without a restart.
-- [ ] Dock on the second display: snow builds on it there.
 
 ## Cursor
 
@@ -218,6 +213,11 @@ so you do not have to wait for them.
 - [ ] The wire sags between pins and stirs slightly; more in a Snowstorm.
 - [ ] Light Brightness (Dim, Normal, Bright) and Light Density (Sparse, Normal, Dense) change at once. Off removes them at once.
 
+### Windows that move by themselves
+
+- [ ] Swipe up with three fingers (Mission Control): the snow on every window comes off at once as loose powder and falls, as when a window is shaken. No snow is drawn on the small windows while Mission Control is up. Back out: the windows are bare and snow starts to settle on them again.
+- [ ] Move a window with a tiling tool or a keyboard shortcut (no mouse button held): its snow moves with it during the animation, not after it has finished.
+
 ### Windows near the top of the screen
 
 - [ ] Tile a window so its top sits a little below the menu bar (a gap of about 10 points): in a Snowstorm its top edge shows snow within half a minute and a full pile in a few minutes, the same as a window lower down.
@@ -275,7 +275,7 @@ Use Show an Event Now repeatedly; it cycles through them in this order.
 - [ ] Restore Defaults: back to plain snow, no sound.
 - [ ] Closing Preferences returns focus to the app you were in.
 - [ ] General → Launch at login (app in /Applications): log out and in; the ❄︎ is back. Unticking removes it from System Settings → General → Login Items.
-- [ ] Fresh install without Accessibility: no permission dialog at launch; General shows "needs Accessibility access" and Allow Dock Snow… opens the system prompt.
+- [ ] Fresh install: no permission dialog at launch, and General has no Dock row.
 - [ ] Finder shows the snowflake app icon on WinterIsComing.app.
 
 ## Sound

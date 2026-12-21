@@ -30,6 +30,16 @@ pub trait Host {
     fn cursor(&mut self) -> (f64, f64);
     /// True while any mouse button is held down
     fn mouse_down(&mut self) -> bool;
+    /// Windows were seen moving or changing within the last moments, by whatever means (Mission
+    /// Control, a tiling tool): track them every frame, as for a drag
+    fn windows_moving(&mut self) -> bool {
+        false
+    }
+    /// Mission Control (or another view where the Dock spreads the windows out) is up. The host
+    /// reports no windows meanwhile.
+    fn windows_spread(&mut self) -> bool {
+        false
+    }
     /// True for a moment after each key press
     fn typing(&mut self) -> bool;
     /// Power, appearance and accessibility state; read every two seconds
@@ -134,6 +144,8 @@ pub struct SnowModel {
     reduce_motion: bool,
     /// Read the Dock at all (the snapshot tool scripts it instead)
     pub track_dock: bool,
+    /// Mission Control was up at the last window poll
+    spread: bool,
 
     window_buf: Vec<WindowInfo>,
     seed: u64,
@@ -184,6 +196,7 @@ impl SnowModel {
             constrained: false,
             reduce_motion: false,
             track_dock: true,
+            spread: false,
             window_buf: Vec::with_capacity(64),
             seed,
             last_now: 0.0,
@@ -470,10 +483,10 @@ impl SnowModel {
         self.time += dt;
 
         // Window tracking is the one expensive system call here, so its rate follows what is going on:
-        // every frame while something is being dragged, 30 Hz for a second after any change, 10 Hz for a
+        // every frame while something is being dragged or seen moving, 30 Hz for a second after any change, 10 Hz for a
         // few seconds more, then 5 Hz while the desktop stays as it is.
         self.poll_acc += dt;
-        let dragging = !self.manual_clock && host.mouse_down();
+        let dragging = !self.manual_clock && (host.mouse_down() || host.windows_moving());
         let quiet = self.time - self.last_layout_change;
         let interval = if self.manual_clock || dragging {
             1.0 / 60.0
@@ -638,11 +651,26 @@ impl SnowModel {
         self.update_environment(host);
     }
 
+    /// No snow on the Dock: stop following it and drop the pile it has. Flakes then fall past it
+    /// to the bottom of the screen.
+    pub fn ignore_dock(&mut self) {
+        self.track_dock = false;
+        self.surfaces.set_dock(None, &mut self.powder, self.time);
+    }
+
     fn poll_windows(&mut self, dt: f64, host: &mut dyn Host) {
         let layout = self.surfaces.layout_version();
         let mut buf = std::mem::take(&mut self.window_buf);
         buf.clear();
         host.windows(&mut buf);
+        // Mission Control just opened: the windows are about to shrink and fly apart faster than
+        // snow can be drawn on them, so it all comes off them here, as it does off a shaken window.
+        // Asked after the list, so the list that has lost its windows never comes before the news.
+        let spread = host.windows_spread();
+        if spread && !self.spread {
+            self.surfaces.shed_windows(&mut self.powder, self.time);
+        }
+        self.spread = spread;
         if !self.settings.window_snow {
             // Snow on windows is off: report none, so snow falls past them and old piles slide off
             buf.clear();

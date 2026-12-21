@@ -17,7 +17,7 @@ The app lives in the menu bar, and clicks always pass through whatever is fallin
 
   | Season | What falls |
   |---|---|
-  | Winter | Snow that drifts on the wind and piles up on windows and the Dock |
+  | Winter | Snow that drifts on the wind and piles up on windows and along the bottom of the screen |
   | Autumn | Leaves that weave and turn over, and heaps of leaves |
   | Spring | Cherry blossom petals, light and slow, in thin piles |
   | Summer | Nothing falls. Fireflies come out after dark |

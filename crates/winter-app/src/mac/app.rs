@@ -18,7 +18,7 @@ use objc2_service_management::{SMAppService, SMAppServiceStatus};
 use winter_audio::BellAudio;
 use winter_core::{AppSettings, AtmosEvent, BellEvent, CursorPreset, DisplayInfo, FireflySystem, LightMode, Season, SnowPreset, SurfaceManager, Theme, TrailStyle};
 use winter_festive::{DisplayView, FestiveArt};
-use winter_platform::{displays_into, mac::displays::screen_for, DockTracker, SuspendReasons, SystemEvent};
+use winter_platform::{displays_into, mac::displays::screen_for, SuspendReasons, SystemEvent};
 use winter_play::PlayArt;
 use winter_render::looks::FireflyLook;
 use winter_render::{builtin, layer, Gpu, SeasonLook, Sprite, SpriteSink};
@@ -357,7 +357,8 @@ impl App {
         let mut displays = Vec::new();
         displays_into(mtm, &mut displays);
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(1);
-        let model = SnowModel::new(&displays, &mut host, settings.weather, seed, corner_radius());
+        let mut model = SnowModel::new(&displays, &mut host, settings.weather, seed, corner_radius());
+        model.ignore_dock();
         let gpu = match Gpu::new() {
             Ok(g) => g,
             Err(e) => {
@@ -1191,7 +1192,7 @@ impl App {
 
     pub fn refresh_preferences(&mut self) {
         if let Some(p) = &self.prefs {
-            p.refresh(&self.settings, self.launch_at_login(), DockTracker::has_access(), self.claude.connected(), &self.claude.status_line());
+            p.refresh(&self.settings, self.launch_at_login(), self.claude.connected(), &self.claude.status_line());
         }
     }
 
@@ -1211,7 +1212,6 @@ impl App {
                 }
                 self.refresh_preferences();
             }
-            super::prefs::Change::DockAccess => DockTracker::request_access(),
             super::prefs::Change::ClaudeConnect => {
                 let r = if self.claude.connected() { self.claude.disconnect() } else { self.claude.connect() };
                 self.refresh_preferences();

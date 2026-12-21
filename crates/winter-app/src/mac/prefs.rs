@@ -48,8 +48,6 @@ enum Kind {
     Theme,
     Reset,
     LaunchAtLogin(Retained<NSButton>),
-    DockButton(Retained<NSButton>),
-    DockStatus(Retained<NSTextField>),
     FlySanta,
     ShowEvent,
     ClaudeConnect(Retained<NSButton>),
@@ -60,7 +58,6 @@ enum Kind {
 pub enum Change {
     Settings(AppSettings),
     LaunchAtLogin(bool),
-    DockAccess,
     /// Connect to Claude Code, or disconnect when connected
     ClaudeConnect,
     FlySanta,
@@ -406,7 +403,7 @@ impl Preferences {
             b.slider("Flake size:", num!(flake_size), 0.6, 1.6, "Fine", "Large"),
             b.slider("Falling speed:", num!(fall_speed), 0.5, 1.8, "Drifting", "Fast"),
             b.slider("Wind:", num!(wind), 0.0, 2.0, "Still", "Blustery"),
-            b.toggle("Snow piles up on windows, the Dock and the ground", flag!(accumulation)),
+            b.toggle("Snow piles up on windows and the ground", flag!(accumulation)),
             b.slider("Accumulation speed:", num!(accumulation_speed), 0.25, 3.0, "Slow", "Fast"),
             b.slider("Maximum height:", num!(max_height), 0.25, 1.0, "Thin", "Deep"),
             b.toggle("Gradual melting", flag!(melting)),
@@ -508,11 +505,6 @@ impl Preferences {
         b.wire(&login);
         b.controls.push(Kind::LaunchAtLogin(login.clone()));
         login.setEnabled(App::can_launch_at_login());
-        let dock_status = NSTextField::labelWithString(&s(""), mtm);
-        b.controls.push(Kind::DockStatus(dock_status.clone()));
-        let dock_button = b.button("Allow Dock Snow…", Kind::FlySanta);
-        let last = b.controls.len() - 1;
-        b.controls[last] = Kind::DockButton(dock_button.clone());
         let version = objc2_foundation::NSBundle::mainBundle()
             .objectForInfoDictionaryKey(&s("CFBundleShortVersionString"))
             .and_then(|o| o.downcast::<NSString>().ok())
@@ -525,9 +517,6 @@ impl Preferences {
             } else {
                 "Available when running WinterIsComing.app (build it with Scripts/bundle.sh)."
             }),
-            vec![b.empty(), dock_status.into_super().into_super()],
-            vec![b.empty(), dock_button.into_super().into_super()],
-            b.note("Accessibility access is used only to read where the Dock is. Everything else works without it. After granting it, quit and reopen the app."),
             b.note(&format!("WinterIsComing {version}. Based on WINTER_IS_COMING by Shi Yike.")),
         ];
         tabs.addTabViewItem(&b.tab("General", general));
@@ -574,7 +563,7 @@ impl Preferences {
     }
 
     /// Re-read every control from the settings (after a theme, a menu change or "Restore Defaults")
-    pub fn refresh(&self, s: &AppSettings, launch_at_login: bool, dock_access: bool, claude_connected: bool, claude_status: &str) {
+    pub fn refresh(&self, s: &AppSettings, launch_at_login: bool, claude_connected: bool, claude_status: &str) {
         for k in &self.controls {
             match k {
                 Kind::Slider(c, get, _) => c.setDoubleValue(get(s)),
@@ -596,12 +585,6 @@ impl Preferences {
                 Kind::LaunchAtLogin(c) => {
                     c.setState(if launch_at_login { NSControlStateValueOn } else { NSControlStateValueOff })
                 }
-                Kind::DockStatus(l) => l.setStringValue(&NSString::from_str(if dock_access {
-                    "Snow on the Dock: on"
-                } else {
-                    "Snow on the Dock: needs Accessibility access"
-                })),
-                Kind::DockButton(b) => b.setHidden(dock_access),
                 Kind::ClaudeConnect(b) => b.setTitle(&NSString::from_str(if claude_connected {
                     "Disconnect Claude Code"
                 } else {
@@ -644,10 +627,9 @@ impl Preferences {
             }
             Kind::Reset => s = AppSettings::default(),
             Kind::LaunchAtLogin(c) => return Change::LaunchAtLogin(c.state() == NSControlStateValueOn),
-            Kind::DockButton(_) => return Change::DockAccess,
             Kind::FlySanta => return Change::FlySanta,
             Kind::ShowEvent => return Change::ShowEvent,
-            Kind::DockStatus(_) | Kind::ClaudeStatus(_) | Kind::SeasonNote(_) | Kind::SeasonHelp(_) => return Change::None,
+            Kind::ClaudeStatus(_) | Kind::SeasonNote(_) | Kind::SeasonHelp(_) => return Change::None,
             Kind::ClaudeConnect(_) => return Change::ClaudeConnect,
         }
         Change::Settings(s)
@@ -661,7 +643,7 @@ impl Preferences {
 pub fn snapshot_tabs(mtm: MainThreadMarker, prefix: &str) -> i32 {
     let delegate = Delegate::new(mtm, Default::default());
     let p = Preferences::new(mtm, &delegate);
-    p.refresh(&AppSettings::default(), false, false, false, "Not connected.");
+    p.refresh(&AppSettings::default(), false, false, "Not connected.");
     let Some(root) = p.window.contentView() else { return 1 };
     unsafe { p.window.setAppearance(NSAppearance::appearanceNamed(NSAppearanceNameAqua).as_deref()) };
     let subviews = root.subviews();
@@ -695,7 +677,7 @@ pub fn snapshot_tabs(mtm: MainThreadMarker, prefix: &str) -> i32 {
     // The Season tab again, in another season
     let mut other = AppSettings { season: Season::Autumn, season_follows_calendar: true, birthday_month: 7, birthday_day: 4, ..AppSettings::default() };
     other.season_tuning.autumn = SeasonTuning { amount: 1.6, size: 0.8, speed: 1.3, wind: 0.4, piles: true, lights: true };
-    p.refresh(&other, false, false, false, "Not connected.");
+    p.refresh(&other, false, false, "Not connected.");
     tabs.selectTabViewItemAtIndex(0);
     shoot(format!("{prefix}-Season-other.png"));
     if ok > 0 { 0 } else { 1 }

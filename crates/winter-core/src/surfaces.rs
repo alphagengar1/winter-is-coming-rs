@@ -296,6 +296,19 @@ impl SurfaceManager {
         self.windows.iter().map(move |&k| self.at(k))
     }
 
+    /// Knock all the snow off every window on screen, as loose powder that falls from where it
+    /// lay: what a hard shake does to one window, for all of them at once (Mission Control)
+    pub fn shed_windows(&mut self, powder: &mut PowderSystem, time: f64) {
+        for i in 0..self.windows.len() {
+            let k = self.windows[i];
+            let s = self.slab[k].as_mut().expect("live slab slot");
+            if s.state == SurfaceState::Present && s.field.area() > 0.0 {
+                shed(s, 1.0, 0.0, 0.0, powder, time);
+                s.kin.reset();
+            }
+        }
+    }
+
     /// Windows that just left the screen and are still drawn while their fate is decided
     pub fn limbo(&self) -> impl Iterator<Item = &Surface> + '_ {
         self.limbo.iter().map(move |&k| self.at(k))
