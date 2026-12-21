@@ -99,13 +99,22 @@ fn bbox_rect(bbox: (f32, f32, f32, f32), cell_pt: f64) -> Rect {
     Rect { x: bbox.0 as f64 * cell_pt, y: bbox.1 as f64 * ch, w: bbox.2 as f64 * cell_pt, h: bbox.3 as f64 * ch }
 }
 
-/// The cap for a head top (fractions of the cell): bottom-centre one cap pixel (3 pt at 96 pt)
-/// below the head top, everything scaled by `cell_pt / 96`
-fn cap_rect(head: (f32, f32), cell_pt: f64, cap: (f64, f64)) -> Rect {
+/// Where a hat goes, in points at pet size 96: its size, how far its bottom reaches below the head
+/// top, and how far it is moved right of the head's centre (see `petart::HatImage`)
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct HatFit {
+    size: (f64, f64),
+    sit: f64,
+    dx: f64,
+}
+
+/// The hat for a head top (fractions of the cell): its bottom `hat.sit` below the head top, its
+/// centre `hat.dx` right of the head's centre, everything scaled by `cell_pt / 96`
+fn cap_rect(head: (f32, f32), cell_pt: f64, hat: HatFit) -> Rect {
     let s = cell_pt / 96.0;
-    let (w, h) = (cap.0 * s, cap.1 * s);
+    let (w, h) = (hat.size.0 * s, hat.size.1 * s);
     let (hx, hy) = (head.0 as f64 * cell_pt, head.1 as f64 * cell_h(cell_pt));
-    Rect { x: hx - w / 2.0, y: hy + 3.0 * s - h, w, h }
+    Rect { x: hx - w / 2.0 + hat.dx * s, y: hy + hat.sit * s - h, w, h }
 }
 
 // MARK: The badge, in pixel art
@@ -326,14 +335,14 @@ fn badge_rect(corner: (f64, f64), cap: Option<Rect>, px: f64, w_px: usize) -> Re
     Rect { x: x.round(), y: (corner.1 - h / 2.0).round(), w: w_px as f64 * px, h }
 }
 
-/// What the pet panel must hold, in cell points: the body over all frames, the cap on every head
-/// and the badge at its widest (`badge`), grown out to whole points. Its bottom edge is the feet
+/// What the pet panel must hold, in cell points: the body over all frames, the hat on every head
+/// (none with no hat) and the badge at its widest (`badge`), grown out to whole points. Its bottom edge is the feet
 /// (the bottom of `bbox`). Rows without frames (the sideways runs are not loaded) are skipped.
 fn content_rect(
     bbox: (f32, f32, f32, f32),
     heads: &[Vec<Option<(f32, f32)>>],
     cell_pt: f64,
-    cap: (f64, f64),
+    hat: Option<HatFit>,
     badge: Option<Rect>,
 ) -> Rect {
     let body = bbox_rect(bbox, cell_pt);
@@ -341,8 +350,10 @@ fn content_rect(
     if let Some(b) = badge {
         r = r.union(b);
     }
-    for head in heads.iter().flatten().flatten() {
-        r = r.union(cap_rect(*head, cell_pt, cap));
+    if let Some(hat) = hat {
+        for head in heads.iter().flatten().flatten() {
+            r = r.union(cap_rect(*head, cell_pt, hat));
+        }
     }
     let bottom = body.y + body.h;
     let (x0, y0, x1) = (r.x.floor(), r.y.floor(), (r.x + r.w).ceil());
@@ -1066,8 +1077,10 @@ pub struct Corner {
     pet_view: Retained<PetView>,
     root: Retained<CALayer>,
     sprite: Retained<CALayer>,
+    /// The hat's layer: hidden with no hat, or on a frame without a head
     cap: Retained<CALayer>,
-    cap_size: (f64, f64),
+    /// Where the hat goes; None = no hat
+    hat: Option<HatFit>,
     badge: Retained<CALayer>,
     /// The resting head's top-right corner (fractions of the cell), where the badge sits
     rest_corner: Option<(f64, f64)>,
@@ -1156,8 +1169,8 @@ impl Corner {
         pet_view.setWantsLayer(true);
         let sprite = new_layer();
         let cap = new_layer();
-        let (cap_img, cap_size) = petart::cap_image();
-        unsafe { cap.setContents(Some(image_obj(&cap_img))) };
+        let santa = petart::santa_hat();
+        unsafe { cap.setContents(Some(image_obj(&santa.image))) };
         cap.setHidden(true);
         // A bitmap at art-pixel size, scaled up with the nearest filter like the sprite and the cap
         let badge = new_layer();
@@ -1221,7 +1234,7 @@ impl Corner {
             root,
             sprite,
             cap,
-            cap_size,
+            hat: Some(HatFit { size: santa.size, sit: santa.sit, dx: santa.dx }),
             badge,
             rest_corner: None,
             badge_w_px: BADGE_W1,
@@ -1316,6 +1329,37 @@ impl Corner {
         if self.pet_shown() {
             self.place_pet();
             // Redraw the current frame so the cap takes the new scale; the player is not touched
+            let now = self.now_ms();
+            self.show_at(now);
+        }
+        self.relayout();
+    }
+
+    /// Put a hat on the pet, or take it off (`None`). Works at any time, pet showing or not: the
+    /// picture is swapped and the panel, badge and gauge are laid out again at once, so a bigger
+    /// hat is never cut off and the panel shrinks back to the bare pet with no hat. The corner
+    /// starts with the Santa hat.
+    pub fn set_hat(&mut self, hat: Option<petart::HatImage>) {
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        match &hat {
+            Some(h) => unsafe { self.cap.setContents(Some(image_obj(&h.image))) },
+            None => {
+                unsafe { self.cap.setContents(None) };
+                self.cap.setHidden(true);
+            }
+        }
+        CATransaction::commit();
+        self.hat = hat.map(|h| HatFit { size: h.size, sit: h.sit, dx: h.dx });
+        if self.art.is_none() {
+            return;
+        }
+        self.content = self.compute_content();
+        self.layout_pet_layers();
+        self.layout_gauge();
+        if self.pet_shown() {
+            self.place_pet();
+            // Redraw the current frame so the hat lands in the new panel; the player is not touched
             let now = self.now_ms();
             self.show_at(now);
         }
@@ -1573,7 +1617,8 @@ impl Corner {
         let a = self.art.as_ref()?;
         let (fx, fy) = self.rest_corner?;
         let corner = (fx * self.cell_pt, fy * cell_h(self.cell_pt));
-        let cap = a.head.first().and_then(|r| r.first()).copied().flatten().map(|h| cap_rect(h, self.cell_pt, self.cap_size));
+        let hat = self.hat;
+        let cap = a.head.first().and_then(|r| r.first()).copied().flatten().zip(hat).map(|(h, hat)| cap_rect(h, self.cell_pt, hat));
         Some(badge_rect(corner, cap, self.art_px(), w_px))
     }
 
@@ -1581,7 +1626,7 @@ impl Corner {
     fn compute_content(&self) -> Rect {
         let Some(a) = &self.art else { return self.content };
         let widest = badge_pixels(10).0;
-        content_rect(a.bbox, &a.head, self.cell_pt, self.cap_size, self.badge_at(widest))
+        content_rect(a.bbox, &a.head, self.cell_pt, self.hat, self.badge_at(widest))
     }
 
     fn layout_pet_layers(&self) {
@@ -1676,9 +1721,9 @@ impl Corner {
         CATransaction::begin();
         CATransaction::setDisableActions(true);
         unsafe { self.sprite.setContents(Some(image_obj(img))) };
-        match head {
-            Some(h) => {
-                let r = cap_rect(h, self.cell_pt, self.cap_size);
+        match head.zip(self.hat) {
+            Some((h, hat)) => {
+                let r = cap_rect(h, self.cell_pt, hat);
                 let r = Rect { x: r.x.round(), y: r.y.round(), ..r };
                 self.cap.setFrame(self.to_layer(r));
                 self.cap.setHidden(false);
@@ -2326,9 +2371,20 @@ fn sample_row(kind: RowKind, title: &str, body: &str) -> Row {
 /// Look check: the pet in each animation, the tray with sample rows, the limits gauge beside the
 /// pet and the numbers card, to `<prefix>-pet-<anim>-<n>.png`, `<prefix>-tray.png`,
 /// `<prefix>-tray-many.png`, `<prefix>-gauge-*.png` and `<prefix>-limits*.png`. No server, no
-/// sessions, no stored settings, no limit files.
-pub fn snapshot(mtm: MainThreadMarker, prefix: &str) -> i32 {
+/// sessions, no stored settings, no limit files. `hat` picks what the pet wears: None for the
+/// Santa cap (as the app starts), `"none"` for no hat, `"tall"` for a made-up test hat of another
+/// size and place (see [`test_hat`]).
+pub fn snapshot(mtm: MainThreadMarker, prefix: &str, hat: Option<&str>) -> i32 {
     use winter_claude::tray::RowRequest;
+    let hat = match hat {
+        None => None,
+        Some("none") => Some(None),
+        Some("tall") => Some(Some(test_hat())),
+        Some(other) => {
+            eprintln!("--hat takes none or tall, not {other}");
+            return 2;
+        }
+    };
     let delegate = Delegate::new(mtm, Default::default());
     let mut c = Corner::new(mtm, delegate);
     c.offscreen = true;
@@ -2341,6 +2397,9 @@ pub fn snapshot(mtm: MainThreadMarker, prefix: &str) -> i32 {
     match info.and_then(petart::load) {
         Some(art) => {
             c.set_art(Some(art), 96.0);
+            if let Some(hat) = hat {
+                c.set_hat(hat);
+            }
             c.pet_on = true;
             let anims = [
                 ("idle", Anim::Idle),
@@ -2525,19 +2584,95 @@ pub fn snapshot(mtm: MainThreadMarker, prefix: &str) -> i32 {
     }
 }
 
+/// A made-up hat for checking the layout with a hat that is not the Santa cap: a tall top hat,
+/// 9 x 12 art pixels, plum with a gold band, 2 pixels over the head and moved 1 pixel right
+fn test_hat() -> petart::HatImage {
+    use winter_festive::raster::{Canvas, RoundRect, Rgba};
+    let p = winter_festive::art::PIX;
+    let (plum, gold) = (Rgba::rgb(0.42, 0.2, 0.5), Rgba::rgb(0.95, 0.75, 0.2));
+    let mut c = Canvas::new(9.0 * p, 12.0 * p, winter_festive::art::SCALE);
+    // In pixels, the bottom row is 0: the brim (rows 0 and 1, full width), the crown above it
+    // (columns 1 to 7), the band (rows 3 and 4)
+    let px = |x: f64, y: f64, w: f64, h: f64| RoundRect { x: x * p, y: y * p, w: w * p, h: h * p, r: 0.0 };
+    c.fill(&px(0.0, 0.0, 9.0, 2.0), plum);
+    c.fill(&px(1.0, 2.0, 7.0, 10.0), plum);
+    c.fill(&px(1.0, 3.0, 7.0, 2.0), gold);
+    petart::hat_image(&c, (9.0 * p, 12.0 * p), 2.0 * p, 1.0 * p)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const GAP: f64 = 6.0;
 
+    /// The Santa cap's place: 13 x 7 art pixels, its bottom one art pixel below the head top, centred
+    const SANTA_FIT: HatFit = HatFit { size: (39.0, 21.0), sit: 3.0, dx: 0.0 };
+    /// A made-up hat: 9 x 12 art pixels, 2 of them over the head, moved 1 pixel right
+    const TALL_FIT: HatFit = HatFit { size: (27.0, 36.0), sit: 6.0, dx: 3.0 };
+
+    /// The rectangle the Santa cap got before hats could change: bottom 3 pt below the head top
+    fn old_cap_rect(head: (f32, f32), cell_pt: f64, cap: (f64, f64)) -> Rect {
+        let s = cell_pt / 96.0;
+        let (w, h) = (cap.0 * s, cap.1 * s);
+        let (hx, hy) = (head.0 as f64 * cell_pt, head.1 as f64 * cell_h(cell_pt));
+        Rect { x: hx - w / 2.0, y: hy + 3.0 * s - h, w, h }
+    }
+
+    #[test]
+    fn santa_numbers_give_the_old_cap_rect_to_the_bit() {
+        assert_eq!(SANTA_FIT.size, winter_festive::art::SANTA_CAP);
+        let hat = petart::santa_hat();
+        assert_eq!(HatFit { size: hat.size, sit: hat.sit, dx: hat.dx }, SANTA_FIT);
+        for cell_pt in [64.0, 72.0, 96.0, 128.0, 144.0, 192.0, 77.7] {
+            for head in [(0.5, 0.25), (0.31, 0.47), (0.123, 0.987), (0.0, 0.0), (1.0, 1.0)] {
+                let (a, b) = (cap_rect(head, cell_pt, SANTA_FIT), old_cap_rect(head, cell_pt, SANTA_FIT.size));
+                let bits = |r: Rect| [r.x.to_bits(), r.y.to_bits(), r.w.to_bits(), r.h.to_bits()];
+                assert_eq!(bits(a), bits(b), "{cell_pt} {head:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn another_hat_sits_by_its_own_numbers() {
+        // 27 x 36 pt, 6 pt over the head, 3 pt right of the head's centre
+        let r = cap_rect((0.5, 0.25), 96.0, TALL_FIT);
+        assert_eq!(r, Rect { x: 48.0 - 13.5 + 3.0, y: 26.0 + 6.0 - 36.0, w: 27.0, h: 36.0 });
+        // Twice the size: everything doubles
+        let r = cap_rect((0.5, 0.25), 192.0, TALL_FIT);
+        assert_eq!(r, Rect { x: 96.0 - 27.0 + 6.0, y: 52.0 + 12.0 - 72.0, w: 54.0, h: 72.0 });
+        // A taller hat raises the content more than the Santa cap does
+        let (bbox, heads) = ((0.25, 0.5, 0.5, 0.5), vec![vec![Some((0.5, 0.5))]]);
+        let santa = content_rect(bbox, &heads, 96.0, Some(SANTA_FIT), None);
+        let tall = content_rect(bbox, &heads, 96.0, Some(TALL_FIT), None);
+        assert_eq!(tall.y, (52.0f64 + 6.0 - 36.0).floor());
+        assert!(tall.y < santa.y && tall.y + tall.h == 104.0, "{tall:?} {santa:?}");
+    }
+
+    #[test]
+    fn with_no_hat_the_content_is_the_bare_pet() {
+        let bbox = (0.25, 0.5, 0.5, 0.5); // x 24..72, y 52..104 at 96 pt
+        // A head right at the top of the body: a hat would reach above it, no hat does not
+        let heads = vec![vec![Some((0.5, 0.5)), None], vec![], vec![Some((0.45, 0.55))]];
+        let r = content_rect(bbox, &heads, 96.0, None, None);
+        assert_eq!(r, Rect { x: 24.0, y: 52.0, w: 48.0, h: 52.0 });
+        let hatted = content_rect(bbox, &heads, 96.0, Some(SANTA_FIT), None);
+        assert!(hatted.y < r.y);
+        // The badge with no hat is placed only by the head's corner
+        let b = badge_rect((70.0, 52.0), None, 3.0, BADGE_W1);
+        assert_eq!(b.x, (70.0f64 - 10.5).round());
+        let r = content_rect(bbox, &heads, 96.0, None, Some(b));
+        assert_eq!(r.y, b.y.floor());
+        assert_eq!(r.y + r.h, 104.0);
+    }
+
     #[test]
     fn cap_sits_on_the_head_scaled() {
         // At 96 pt a cell is 96 x 104; the cap is 39 x 21 pt and its bottom is 3 pt below the head top
-        let r = cap_rect((0.5, 0.25), 96.0, (39.0, 21.0));
+        let r = cap_rect((0.5, 0.25), 96.0, SANTA_FIT);
         assert_eq!(r, Rect { x: 48.0 - 19.5, y: 26.0 + 3.0 - 21.0, w: 39.0, h: 21.0 });
         // Twice the size: everything doubles
-        let r = cap_rect((0.5, 0.25), 192.0, (39.0, 21.0));
+        let r = cap_rect((0.5, 0.25), 192.0, SANTA_FIT);
         assert_eq!(r, Rect { x: 96.0 - 39.0, y: 52.0 + 6.0 - 42.0, w: 78.0, h: 42.0 });
     }
 
@@ -2546,14 +2681,14 @@ mod tests {
         let bbox = (0.25, 0.5, 0.5, 0.5); // x 24..72, y 52..104 at 96 pt
         // No heads: the body plus the badge at its top-right
         let badge = badge_rect((72.0, 52.0), None, 3.0, 11);
-        let r = content_rect(bbox, &[vec![], vec![None]], 96.0, (39.0, 21.0), Some(badge));
+        let r = content_rect(bbox, &[vec![], vec![None]], 96.0, Some(SANTA_FIT), Some(badge));
         assert_eq!(r.y + r.h, 104.0, "bottom edge is the feet");
         assert!(r.x <= 24.0 && r.x + r.w >= 72.0 && r.y <= 52.0);
         assert!(r.x + r.w >= badge.x + badge.w && r.y <= badge.y, "the widest badge fits: {r:?} {badge:?}");
         // A head at the left edge, high up: the cap widens and raises the content
         let heads = vec![vec![Some((0.25, 0.5))], vec![]];
-        let r = content_rect(bbox, &heads, 96.0, (39.0, 21.0), None);
-        let cap = cap_rect((0.25, 0.5), 96.0, (39.0, 21.0));
+        let r = content_rect(bbox, &heads, 96.0, Some(SANTA_FIT), None);
+        let cap = cap_rect((0.25, 0.5), 96.0, SANTA_FIT);
         assert!(r.x <= cap.x && r.y <= cap.y, "{r:?} {cap:?}");
         assert_eq!(r.y + r.h, 104.0);
         // Whole points
