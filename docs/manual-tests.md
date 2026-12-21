@@ -3,6 +3,72 @@
 Things the automated tests cannot see. Run after `zsh build.sh` (or open the bundled app).
 Start with Snowstorm for a few minutes so the piles are worth moving.
 
+## Seasons
+
+The app is Clawd with a season around him. These need the running app and eyes; the automated
+tests only cover the decisions (which season, which menu items, which tag).
+
+### Winter is as it was
+
+- [ ] With Winter showing, open the ❄︎ menu: the first item is "Season", then everything in the old order: Pause Snow, Theme, the four weather presets, Cursor Effect, Cursor Trail, Christmas Lights, Sleigh Bells, Mute All Sound, Fly Santa Now, Show an Event Now, Play Mode (Snowballs), Clear Snow, the Claude items, Preferences, Quit.
+- [ ] Each of them still does what it did: change the weather, pick a theme, switch the lights, fly Santa, throw a snowball in Play Mode, clear the snow. P, M, C, comma and Q still work while the menu is open.
+- [ ] The pet wears the Santa cap and stands on the snow at the bottom of the screen.
+
+### Switching season
+
+- [ ] ❄︎ → Season: "Follow the Calendar", a line, None, Winter, Autumn, Spring, Summer (fireflies after dark), Rain, Confetti, a line, Halloween, Valentine's Day, New Year. The season showing has a tick.
+- [ ] Pick Autumn: the snow in the air and every pile go at once and autumn starts. The menu now has "Pause Autumn", "Lights", "Mute All Sound" (and "Piles Up" and "Clear Piles" once autumn can pile), and none of winter's items.
+- [ ] "Lights" on: a string of lights in the season's colours appears under the menu bar. Off: it goes. Wait ten seconds with the lights on and nothing falling: the lights are still there.
+- [ ] "Piles Up" off: nothing builds up any more. "Clear Piles" (or C): the piles go.
+- [ ] "Pause Autumn": everything of the season leaves the screen, the pet stays and drops to the screen's bottom edge. "Resume Autumn" brings it back, with no old picture flashing up first.
+- [ ] Go through every season in turn, ending on Winter: each one starts clean, and winter is back exactly as it was, with its own settings untouched (weather, theme, lights, cursor effect).
+- [ ] Preferences → Decorations → "Fly Santa Now" and "Show an Event" do nothing while another season shows.
+
+### The hat on the live pet
+
+- [ ] With the pet showing, pick each season: the hat changes at once (Santa cap, acorn cap, flower crown, straw hat, yellow rain hat, party cone, witch hat, heart headband, top hat), the pet does not jump or blink, and its feet stay where they were. Compare with `docs/seasons/hat-<season>.png`.
+- [ ] A tall hat (party cone, witch hat) is not cut off at the top, also while the pet jumps on hover. The badge and the limits gauge keep their places beside the pet.
+- [ ] Pick None: the pet has no hat. Pick Winter: the Santa cap is back.
+- [ ] Change the pet's size in Preferences → Claude while a hat other than the Santa cap is on: the hat scales with the pet and stays on the head.
+- [ ] The resting pet is still see-through and turns solid on hover, whatever the hat.
+
+### No season
+
+- [ ] Pick None: nothing falls and nothing is on the windows or the ground. The menu has Season, Mute All Sound, the Claude items, Preferences and Quit; no Pause, no Clear.
+- [ ] The pet stands on the screen's bottom edge, with no hat. Its tray, the badge, the limits gauge and the numbers card work as before: click the pet to fold the tray, click the gauge.
+- [ ] Start a Claude Code session and make it ask for a permission: the short strand of lights appears under the menu bar and breathes amber, the row appears above the pet, Allow works. Let a session finish: the strand blinks, then stays gently green and gold until the row is dismissed, then goes.
+- [ ] With no session waiting there is nothing under the menu bar.
+- [ ] In Activity Monitor the app uses less memory with None than with Winter, and next to no CPU.
+- [ ] Pause Snow in Winter, then pick None: the status lights still work (the pause is lifted). Pick Winter again: it snows, not paused.
+- [ ] Lock the screen and unlock it with None showing: the status lights still appear when a session waits.
+- [ ] Pick Winter after a while on None: snow starts falling at once, the pet climbs back onto the snow as it builds up, and nothing is left over from before.
+- [ ] Known limit: with "Pause on battery power" on and the Mac on battery, the status lights are hidden with None too.
+
+### The calendar
+
+- [ ] ❄︎ → Season → Follow the Calendar: it gets a tick and the season becomes today's (December to February winter, March to May spring, June to August summer, September to November autumn; October 25 to 31 Halloween, February 14 Valentine's Day, December 31 and January 1 New Year).
+- [ ] Pick any season by hand: the tick on "Follow the Calendar" goes and the season stays as picked.
+- [ ] With the calendar followed, set the birthday on the Season tab to today: Confetti starts at once. Set it to another day: back to the date's season within a few seconds.
+- [ ] With the calendar followed, quit, change the Mac's date to another season (System Settings → General → Date & Time), start the app: it comes up in that season. Change the date while it runs: the season follows within about ten seconds. Set the date back.
+- [ ] With the calendar off, changing the Mac's date changes nothing.
+
+### The Season tab
+
+- [ ] Preferences opens on the Season tab. The popup shows the season showing; "Showing now: …" names it and says whether the calendar or you picked it.
+- [ ] In Winter and with None the four sliders and two switches are greyed out, and the last line says "Winter's own settings are on the Snow, Cursor and Decorations tabs." (or that there is nothing to adjust).
+- [ ] In another season the sliders change what falls at once: more or less of it, bigger, faster, windier. "Lights in the season's colours" and the menu's "Lights" are the same switch, and so are "Piles up" and "Piles Up".
+- [ ] Tune Autumn, switch to Spring, tune it differently, switch back: each season kept its own numbers.
+- [ ] Birthday: pick a month with the day on None: the day becomes 1. Pick None in either popup: both go to None.
+- [ ] The Snow, Cursor, Audio, Decorations, Performance, Claude and General tabs look and work as before.
+- [ ] "Restore Defaults" goes back to Winter, picked by hand, with no birthday.
+
+### Surviving a restart
+
+- [ ] Pick a season, tune it, set a birthday, quit and start again: the same season with the same tuning, the pet in the same hat, the birthday still set.
+- [ ] Same with "Follow the Calendar" on: still on after a restart.
+- [ ] Same with None: the app starts with nothing falling, the pet bare-headed on the bottom edge, status lights working.
+- [ ] A settings file from before seasons (no `season` key) starts as Winter, picked by hand, exactly as before.
+
 ## Dragging a window
 
 - [ ] Drag slowly (a few centimetres a second): the pile rides along, attached to the top edge. No powder.
