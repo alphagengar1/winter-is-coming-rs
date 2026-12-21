@@ -13,6 +13,7 @@ use winter_render::SpriteSink;
 
 pub mod hats;
 
+mod art;
 mod autumn;
 mod confetti;
 mod halloween;
