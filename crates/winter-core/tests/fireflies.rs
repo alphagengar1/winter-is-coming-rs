@@ -139,7 +139,7 @@ fn speed_stays_within_limits_and_the_heading_turns_smoothly_but_never_stops_turn
             let speed = dx.hypot(dy) / DT;
             slowest = slowest.min(speed);
             fastest = fastest.max(speed);
-            assert!(speed >= FireflySystem::MIN_SPEED && speed <= FireflySystem::MAX_SPEED, "speed {speed}");
+            assert!((FireflySystem::MIN_SPEED..=FireflySystem::MAX_SPEED).contains(&speed), "speed {speed}");
             let heading = dy.atan2(dx);
             let mut turn = None;
             if let Some(h0) = heading_was {

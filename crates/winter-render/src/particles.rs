@@ -261,8 +261,8 @@ pub fn push_fireflies(
     let widest = parts[0].scale.max(parts[1].scale) as f64;
     let swell = look.swell.clamp(0.0, 1.0) as f64;
     for f in flies {
-        // Written so that a glow that is not a number is skipped too
-        if !(f.glow > 0.002) {
+        // A glow that is not a number is skipped too
+        if f.glow.is_nan() || f.glow <= 0.002 {
             continue;
         }
         let glow = f.glow.min(1.0);

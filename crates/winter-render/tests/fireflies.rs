@@ -169,9 +169,9 @@ fn a_running_system_pushes_two_sprites_for_each_fly_that_glows_and_none_for_the_
         let clearly = flies.flies().iter().filter(|f| f.glow > 0.02).count();
         assert!(batch.len() >= clearly * 2);
         most = most.max(batch.len());
-        frames_lit += (batch.len() > 0) as u32;
+        frames_lit += (!batch.is_empty()) as u32;
     }
-    assert!(most >= 6 && most <= 22, "{most} sprites at the busiest moment");
+    assert!((6..=22).contains(&most), "{most} sprites at the busiest moment");
     assert!(frames_lit > 1800, "something glows most of the time");
 }
 
