@@ -452,3 +452,179 @@ fn the_snow_slots_are_where_the_looks_tests_expect() {
     // The made-up slots above (100 and up) must not collide with the built-in snow art
     assert!(builtin::COUNT < 100);
 }
+
+// MARK: The pile of pieces, drawn for real
+
+/// Draws piles with the real shader into a picture (nothing goes on screen) and checks what the
+/// eye would: the arrangement stays put, travels with its window, sits on the surface and never
+/// under it, and a thin pile is a scatter. Skipped where there is no Metal device.
+#[cfg(target_os = "macos")]
+mod drawn {
+    use winter_core::{DisplayInfo, PowderSystem, Rect, SurfaceManager, VanishDecision, WindowInfo};
+    use winter_render::{DisplayRenderer, Gpu, Image, PileLook};
+
+    const VIEW: Rect = Rect::new(0.0, 0.0, 400.0, 200.0);
+    const PIECE: f32 = 12.0;
+    const SQUASH: f32 = 0.5;
+    /// Height of a lying piece
+    const LIE: f64 = (PIECE * SQUASH) as f64;
+
+    /// A white disc that fills its square's circle, as a piece picture
+    fn disc() -> Vec<u8> {
+        let mut px = Vec::with_capacity(16 * 16 * 4);
+        for y in 0..16 {
+            for x in 0..16 {
+                let d = f32::hypot(x as f32 - 7.5, y as f32 - 7.5);
+                let a = ((8.0 - d).clamp(0.0, 1.0) * 255.0) as u8;
+                px.extend_from_slice(&[a; 4]);
+            }
+        }
+        px
+    }
+
+    fn look(gpu: &mut Gpu) -> PileLook {
+        let slot = gpu.atlas_slot("test.disc", 16, 16, &disc());
+        PileLook {
+            slots: [slot; 4],
+            variants: 1,
+            piece: PIECE,
+            squash: SQUASH,
+            cover: 1.0,
+            tints: 2,
+            dark: [[255, 120, 40]; 8],
+            light: [[200, 80, 20]; 8],
+            bed_dark: [60, 40, 20, 255],
+            bed_light: [60, 40, 20, 255],
+        }
+    }
+
+    /// One window with rounded corners whose top edge is at `window.max_y()`, its pile `depth`
+    /// points deep along the straight part of the edge
+    fn world(window: Rect, depth: f64) -> SurfaceManager {
+        let mut sm = SurfaceManager::new(&[DisplayInfo::new(1, VIEW)], 5);
+        sm.corner_radius = 16.0;
+        let mut powder = PowderSystem::new(16, 1);
+        sm.update(&[WindowInfo::new(1, window)], 1.0 / 60.0, 0.0, &mut powder, |_, _| VanishDecision::Drop);
+        let field = &mut sm.surface_mut(1).expect("the window's surface").field;
+        for c in 0..field.count() {
+            field.add_height(c, depth);
+        }
+        sm
+    }
+
+    const WINDOW: Rect = Rect::new(60.0, 40.0, 240.0, 100.0);
+    /// Picture row of the window's top edge, and the columns of its straight part
+    const LINE: usize = 60;
+    const STRAIGHT: std::ops::Range<usize> = 90..270;
+
+    fn draw(sm: &SurfaceManager, light: bool) -> Option<Image> {
+        let mut gpu = Gpu::new().ok()?;
+        let look = look(&mut gpu);
+        let mut r = DisplayRenderer::new(&gpu, VIEW, 1.0);
+        let mut last = None;
+        // Twice, keeping the second: the first frame puts the picture into the atlas
+        for _ in 0..2 {
+            let mut f = r.begin(&mut gpu);
+            f.piles_as(sm, light, &look);
+            last = f.finish_image();
+        }
+        last
+    }
+
+    fn alpha(img: &Image, x: usize, row: usize) -> u8 {
+        img.rgba[(row * img.width as usize + x) * 4 + 3]
+    }
+
+    /// The highest row (smallest number) in column `x` that is drawn at least half solid
+    fn top_row(img: &Image, x: usize) -> Option<usize> {
+        (0..img.height as usize).find(|&row| alpha(img, x, row) > 127)
+    }
+
+    #[test]
+    fn the_arrangement_is_the_same_every_time_it_is_drawn() {
+        let sm = world(WINDOW, 6.0);
+        let (Some(a), Some(b)) = (draw(&sm, false), draw(&sm, false)) else { return };
+        assert_eq!((a.width, a.height), (400, 200));
+        assert!(a.rgba.iter().any(|v| *v != 0), "something is drawn");
+        assert!(a == b, "two drawings of the same pile differ");
+    }
+
+    #[test]
+    fn the_arrangement_travels_with_its_window() {
+        let (dx, dy) = (37usize, 11usize);
+        let moved = Rect::new(WINDOW.min_x + dx as f64, WINDOW.min_y + dy as f64, WINDOW.width, WINDOW.height);
+        let (Some(a), Some(b)) = (draw(&world(WINDOW, 6.0), false), draw(&world(moved, 6.0), false)) else { return };
+        let (mut drawn, mut differ) = (0, 0);
+        for row in dy..100 {
+            for x in 40..320 {
+                let pa = &a.rgba[(row * 400 + x) * 4..][..4];
+                let pb = &b.rgba[((row - dy) * 400 + x + dx) * 4..][..4];
+                drawn += (pa[3] > 0) as usize;
+                differ += pa.iter().zip(pb).any(|(p, q)| p.abs_diff(*q) > 2) as usize;
+            }
+        }
+        assert!(drawn > 1000, "the pile is drawn ({drawn} pixels)");
+        assert!(differ * 200 < drawn, "{differ} of {drawn} pixels changed when the window moved");
+    }
+
+    #[test]
+    fn pieces_sit_on_the_surface_never_under_it_and_do_not_float() {
+        let depth = 5.0;
+        let Some(img) = draw(&world(WINDOW, depth), false) else { return };
+        for x in STRAIGHT {
+            for row in LINE + 1..200 {
+                assert_eq!(alpha(&img, x, row), 0, "drawn below the window's edge at {x},{row}");
+            }
+            // Nothing higher than the pile plus one lying piece
+            let highest = LINE - (depth + LIE).ceil() as usize - 1;
+            for row in 0..highest {
+                assert_eq!(alpha(&img, x, row), 0, "drawn above the pile at {x},{row}");
+            }
+        }
+        // The row just above the edge is nearly all covered: pieces rest on the edge
+        let resting = STRAIGHT.filter(|&x| alpha(&img, x, LINE - 1) > 127).count();
+        assert!(resting * 10 > STRAIGHT.len() * 8, "only {resting} of {} columns are covered at the edge", STRAIGHT.len());
+    }
+
+    #[test]
+    fn a_thin_pile_is_a_scatter_and_a_deep_one_is_covered_with_a_ragged_top() {
+        let covered = |img: &Image| STRAIGHT.filter(|&x| top_row(img, x).is_some()).count() as f64 / STRAIGHT.len() as f64;
+        let (Some(none), Some(thin), Some(deep)) = (draw(&world(WINDOW, 0.0), false), draw(&world(WINDOW, 1.0), false), draw(&world(WINDOW, 6.0), false))
+        else {
+            return;
+        };
+        assert!(none.rgba.iter().all(|v| *v == 0), "an empty pile draws nothing");
+        let share = covered(&thin);
+        assert!((0.1..0.8).contains(&share), "a pile one point deep covers {share:.2} of its edge");
+        // Single pieces, standing clear of each other: the cover starts and stops several times
+        let gaps = STRAIGHT.filter(|&x| top_row(&thin, x).is_some() && top_row(&thin, x + 1).is_none()).count();
+        assert!(gaps >= 4, "a thin pile should be several separate pieces, found {gaps} gaps");
+        assert!(covered(&deep) > 0.97, "a deep pile covers its edge ({:.2})", covered(&deep));
+        // Its outline is pieces sticking up, not a ruled line: the top changes height often
+        let tops: Vec<usize> = STRAIGHT.filter_map(|x| top_row(&deep, x)).collect();
+        let steps = tops.windows(2).filter(|w| w[0] != w[1]).count();
+        let (lo, hi) = (tops.iter().min().unwrap(), tops.iter().max().unwrap());
+        assert!(steps * 4 > tops.len() && hi - lo >= 3, "top outline: {steps} steps over {} columns, {} rows apart", tops.len(), hi - lo);
+    }
+
+    #[test]
+    fn covered_columns_draw_nothing() {
+        let mut sm = world(WINDOW, 6.0);
+        sm.surface_mut(1).unwrap().field.set_visible(false, 150.0, 210.0);
+        let Some(img) = draw(&sm, false) else { return };
+        for x in 154..206 {
+            assert!(top_row(&img, x).is_none() && (0..200).all(|row| alpha(&img, x, row) == 0), "drawn in a covered column at {x}");
+        }
+        let beside = (100..140).filter(|&x| top_row(&img, x).is_some()).count();
+        assert!(beside >= 36, "the rest is still drawn ({beside} of 40 columns)");
+    }
+
+    #[test]
+    fn light_and_dark_desktops_get_their_own_colours() {
+        let sm = world(WINDOW, 6.0);
+        let (Some(dark), Some(light)) = (draw(&sm, false), draw(&sm, true)) else { return };
+        let sum = |img: &Image, ch: usize| img.rgba.chunks_exact(4).map(|p| p[ch] as u64).sum::<u64>();
+        assert_eq!(sum(&dark, 3), sum(&light, 3), "the same pieces in the same places");
+        assert!(sum(&dark, 0) > sum(&light, 0), "the dark desktop's colours are the brighter ones here");
+    }
+}

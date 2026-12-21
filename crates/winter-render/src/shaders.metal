@@ -130,7 +130,7 @@ constant float ROW_PITCH = 1.05;
 constant float COL_PITCH = 1.08;
 constant float COL_PITCH_STEP = 0.12;
 // Rows above the first start up to this share of a row higher, column by column
-constant float ROW_SPREAD = 0.3;
+constant float ROW_SPREAD = 0.2;
 // Smallest piece, as a share of the full length
 constant float SIZE_MIN = 0.8;
 // A piece on the surface sits this low (1 = its square just touches the surface; lower hides the
@@ -142,10 +142,10 @@ constant float FIRST_NEED = 0.3;
 constant float FIRST_SPREAD = 0.4;
 // A piece above the first row shows when the pile reaches this share of the way from its middle
 // down to its lower edge
-constant float RISE = 0.4;
+constant float RISE = 0.1;
 // The bed stops this share of a lying piece below the top of the pile, and up to this much lower
 // from lump to lump
-constant float BED_BELOW = 0.7;
+constant float BED_BELOW = 0.5;
 constant float BED_LUMPS = 0.5;
 // Brightness: of the six stacks (back to front), of a piece's cut edge, from a piece's lower edge
 // to its upper edge, from piece to piece, and of pieces deep under the top
