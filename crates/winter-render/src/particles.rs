@@ -246,6 +246,52 @@ pub fn push_loose(sink: &mut dyn SpriteSink, grains: &[Grain], view: Rect, look:
     }
 }
 
+/// Push every firefly that glows and reaches into `view`: two sprites each, the wide patch first and
+/// the small one over it, both of `look.glow`. A dark fly (`glow` 0) pushes nothing. `light` picks
+/// the look for a light desktop, which is drawn normally; over a dark desktop the light is added.
+/// Flies in front go on the layer of the near flakes, the rest on the layer of the far ones.
+pub fn push_fireflies(
+    sink: &mut dyn SpriteSink,
+    flies: &[winter_core::Firefly],
+    view: Rect,
+    look: &crate::looks::FireflyLook,
+    light: bool,
+) {
+    let (parts, flag) = if light { ([look.light_halo, look.light_body], 0) } else { ([look.dark_glow, look.dark_core], flags::ADDITIVE) };
+    let widest = parts[0].scale.max(parts[1].scale) as f64;
+    let swell = look.swell.clamp(0.0, 1.0) as f64;
+    for f in flies {
+        // Written so that a glow that is not a number is skipped too
+        if !(f.glow > 0.002) {
+            continue;
+        }
+        let glow = f.glow.min(1.0);
+        let full = f.size * 2.0 * (1.0 - swell * (1.0 - glow));
+        if !visible(&view, f.x, f.y, full * widest * 0.5) {
+            continue;
+        }
+        let l = if f.near { layer::NEAR_FLAKES } else { layer::FAR_FLAKES };
+        for part in parts {
+            let a = alpha8(part.rgba[3] as f64 * (1.0 / 255.0) * glow);
+            if a == 0 {
+                continue;
+            }
+            let side = (full * part.scale as f64) as f32;
+            sink.push(Sprite {
+                x: f.x as f32,
+                y: f.y as f32,
+                w: side,
+                h: side,
+                rot: 0.0,
+                tex: look.glow,
+                layer: l,
+                _pad: flag,
+                rgba: [part.rgba[0], part.rgba[1], part.rgba[2], a],
+            });
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
