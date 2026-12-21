@@ -49,6 +49,9 @@ pub struct HookInput {
     pub cwd: String,
     pub tool_name: String,
     pub tool_input: Value,
+    pub tool_use_id: String,
+    /// Set on events from a subagent or background agent
+    pub agent_id: String,
     pub permission_suggestions: Vec<Value>,
     pub notification_type: String,
     pub message: String,
@@ -79,6 +82,11 @@ pub fn truncate(s: &str, max: usize) -> String {
     let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
     out.push('…');
     out
+}
+
+/// `s` with line breaks and tabs turned into spaces, so it stays on one line
+pub fn one_line(s: &str) -> String {
+    s.chars().map(|c| if matches!(c, '\n' | '\r' | '\t') { ' ' } else { c }).collect()
 }
 
 /// What a permission request is about, in one short text: the command, the file, the URL, or the tool

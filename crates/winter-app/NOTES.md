@@ -36,6 +36,37 @@ Command-line modes, as in the Swift app:
 - `mac/delegate.rs`: the Objective-C classes (app, menu and window delegate, action targets).
 - `icon.rs`, `png.rs`: the app icon, drawn with `winter_festive::raster`, and a small PNG writer.
 
+## The Claude corner (pet and tray)
+
+Three files draw the corner; the decisions about what to show come from `winter_claude::tray` and
+the controller in `mac/claude.rs`.
+
+- `mac/corner.rs`: `Corner`, the two borderless panels on the main display. The pet panel draws the
+  animation frames, the Santa cap and the badge, runs the frame timer and reports hover and clicks.
+  The tray panel stacks the row views, scrolls past four rows with a "+N more" pill, and places
+  itself above the pet (or the screen's corner with no pet).
+- `mac/rowlook.rs`: one row's view (`row_view`, `row_height`): status mark, title, body or detail
+  box, permission requests with their buttons, the hover controls and the reply field.
+- `mac/petart.rs`: finds pet folders, decodes a sheet with macOS's own image code and cuts it into
+  frame images, plus the cap image.
+
+Who owns which state:
+
+- The controller (`Claude`): whether the tray is folded, which sessions are expanded, which one is
+  replying. It hands them to the corner as a `RowState` per row on every update.
+- The row view: hover (it shows and hides its own ✕, chevron and "Reply") and the text typed in its
+  reply field. `RowState.hovered` is only the starting look.
+- The corner: the tray's scroll position and the pet's animation timer.
+
+Two rules that are easy to break:
+
+- A row's view is kept unless what it draws changed (row content and `expanded`/`replying`, not
+  hover and not the row's timestamp). Rebuilding a row loses the reply being typed, the detail box's
+  scroll and any selection; when a rebuild cannot be avoided, the corner carries the typed text and
+  the keyboard over.
+- The tray panel may become the key window only through a reply field, and gives the keyboard back
+  when the reply box closes, so typing never stays captured away from the app in front.
+
 ## Differences from the Swift app
 
 - The window list is read on its own thread. `CGWindowListCopyWindowInfo` took 5-13 ms on the main

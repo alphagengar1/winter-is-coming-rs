@@ -16,7 +16,7 @@ use objc2_app_kit::{
 use objc2_foundation::{NSProcessInfo, NSString, NSTimer};
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
 use winter_audio::BellAudio;
-use winter_core::{AppSettings, AtmosEvent, BellEvent, CursorPreset, DisplayInfo, LightMode, SnowPreset, Theme, TrailStyle};
+use winter_core::{AppSettings, AtmosEvent, BellEvent, CursorPreset, DisplayInfo, LightMode, SnowPreset, SurfaceManager, Theme, TrailStyle};
 use winter_festive::{DisplayView, FestiveArt};
 use winter_platform::{displays_into, mac::displays::screen_for, DockTracker, SuspendReasons, SystemEvent};
 use winter_play::PlayArt;
@@ -146,6 +146,8 @@ pub struct App {
     shown_attention: usize,
     /// Session ids in the order the menu listed them when it last opened
     menu_sessions: Vec<String>,
+    /// The ground height last given to the corner pet (global y); `None` = none sent, or the screen's bottom edge
+    pet_ground: Option<f64>,
 }
 
 /// `~/Library/Application Support/WinterIsComing/settings.v3.json`
@@ -215,6 +217,7 @@ impl App {
             claude,
             shown_attention: 0,
             menu_sessions: Vec::new(),
+            pet_ground: None,
         }
     }
 
@@ -226,7 +229,8 @@ impl App {
         }
         self.apply();
         self.setup_menu();
-        self.suspended = self.system_suspended();
+        let s = self.system_suspended();
+        self.set_suspended(s);
 
         // Stop rendering and sound while nobody can see it; follow display changes
         self.host.events.set_handler(|e| {
@@ -336,6 +340,12 @@ impl App {
                 o.strip.release();
             }
         }
+        // The pet is its own window and stays while the snow is paused; with no snow drawn it stands
+        // on the screen's bottom edge
+        if !visible {
+            self.pet_ground = None;
+            self.claude.corner.set_ground(None);
+        }
         if !running {
             self.audio.stop();
             self.model.reset_clock();
@@ -362,6 +372,7 @@ impl App {
         // Messages that arrived while the app was busy, and sessions that went quiet long ago
         self.claude_drain();
         self.claude.prune();
+        self.claude.settle(&self.settings);
         self.update_status_title();
         self.refresh_suspended();
         // A display change that arrived while the app was busy
@@ -391,10 +402,16 @@ impl App {
         !r.is_empty()
     }
 
+    /// The one place `suspended` is set: the pet's timer follows it
+    fn set_suspended(&mut self, on: bool) {
+        self.suspended = on;
+        self.claude.corner.set_suspended(on);
+    }
+
     fn refresh_suspended(&mut self) {
         let s = self.system_suspended();
         if s != self.suspended {
-            self.suspended = s;
+            self.set_suspended(s);
             self.update_running();
         }
     }
@@ -438,7 +455,31 @@ impl App {
         }
         self.overlays = keep;
         self.display_buf = list;
+        self.claude.corner.reposition();
         self.update_running();
+    }
+
+    /// Stand the corner pet on the snow below it: the same ground lookup the old in-snow pet used
+    /// (the ground of the main display, at the pet's x, at most 120 pt high). Sent only when it moved
+    /// by a point or more.
+    fn place_pet(&mut self, id: i64) {
+        let Some(d) = self.overlays.iter().find(|o| o.id == id).map(|o| o.rect) else { return };
+        if d.min_x != 0.0 || d.min_y != 0.0 {
+            return; // only the main display
+        }
+        let Some(x) = self.claude.corner.pet_x() else { return };
+        let x = x.round();
+        let ground = self
+            .model
+            .surfaces
+            .surface(SurfaceManager::ground_id(id))
+            .and_then(|g| g.field.col(x).map(|c| g.field.surface(c)))
+            .unwrap_or(d.min_y)
+            .clamp(d.min_y, d.min_y + 120.0);
+        if self.pet_ground.is_none_or(|g| (g - ground).abs() >= 1.0) {
+            self.pet_ground = Some(ground);
+            self.claude.corner.set_ground(Some(ground));
+        }
     }
 
     // MARK: Frame loop
@@ -459,28 +500,14 @@ impl App {
 
         let status = self.claude.glow(self.model.time());
         let alert_age = self.claude.alert_age();
-        let pet = self.claude.pet(self.model.time(), self.settings.claude_snowman);
+        self.place_pet(id);
         let Some(o) = self.overlays.iter_mut().find(|o| o.id == id) else { return };
         let model = &mut self.model;
         let light = model.light_background();
         // Only the drawing counts as render time (the model step is measured on its own)
         let t0 = Instant::now();
         let mut f = o.renderer.begin(&mut self.gpu);
-        let festive_art = *self.festive_art.get_or_insert_with(|| {
-            let mut art = FestiveArt::register(&mut f);
-            // The Claude pet: the Clawd art built into this app (Contents/Resources/clawd), else an
-            // installed Clawd on Desk
-            let bundled = std::env::current_exe()
-                .ok()
-                .and_then(|exe| exe.parent()?.parent().map(|c| c.join("Resources/clawd")));
-            let pet = bundled
-                .and_then(|dir| winter_festive::pet::load(&dir))
-                .or_else(|| winter_festive::pet::load(std::path::Path::new(winter_festive::pet::CLAWD_SVG_DIR)));
-            if let Some(pet) = pet {
-                art.register_pet(&mut f, &pet);
-            }
-            art
-        });
+        let festive_art = *self.festive_art.get_or_insert_with(|| FestiveArt::register(&mut f));
         let play_art = self.play_art.get_or_insert_with(|| PlayArt::register(&mut f));
         if let Some(d) = model.display(id) {
             f.flakes(d.flakes.flakes(), light);
@@ -497,7 +524,6 @@ impl App {
             wind: &model.wind,
             status,
             alert_age,
-            pet,
         };
         festive_art.draw_scene(&mut f, &model.festive, &view);
         let cursor = (model.cursor.x, model.cursor.y);
@@ -520,7 +546,6 @@ impl App {
             wind: &model.wind,
             status,
             alert_age,
-            pet,
         };
         let mut f = o.strip.begin(&mut self.gpu);
         festive_art.draw_lights(&mut f, &view);
@@ -799,6 +824,30 @@ impl App {
     pub fn claude_reply(&mut self, tag: isize, text: &str) {
         self.claude.reply(tag as u64, text);
         self.update_status_title();
+    }
+
+    /// The pet's frame timer fired
+    pub fn claude_corner_tick(&mut self) {
+        self.claude.corner_tick();
+    }
+
+    /// The pointer entered or left the pet
+    pub fn claude_corner_hover(&mut self, inside: bool) {
+        self.claude.corner_hover(inside);
+    }
+
+    /// A click on the pet: folds or unfolds the tray
+    pub fn claude_pet_clicked(&mut self) {
+        self.settings.claude_tray_folded = !self.settings.claude_tray_folded;
+        self.save();
+        let s = self.settings.clone();
+        self.claude.apply_settings(&s);
+        self.refresh_preferences();
+    }
+
+    /// The pointer entered or left a tray row; `row_no` is the number in the row's tags
+    pub fn claude_row_hover(&mut self, row_no: u64, inside: bool) {
+        self.claude.row_hover(row_no, inside);
     }
 
     pub fn claude_hot_key(&mut self, key: u32) {

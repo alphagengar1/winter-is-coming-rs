@@ -1,7 +1,7 @@
 //! The words on cards and menu items, and the script that focuses a Ghostty terminal. Kept here so
 //! they are tested without AppKit.
 
-use crate::hooks::tool_verb;
+use crate::hooks::{one_line, tool_verb, truncate};
 #[cfg(test)]
 use crate::hooks::Host;
 use crate::permission::PendingRequest;
@@ -29,7 +29,7 @@ pub fn permission_card(p: &PendingRequest, name: &str) -> CardText {
     } else {
         format!("Claude wants to {verb}:\n{}", p.summary)
     };
-    CardText { title: name.to_string(), body, context: String::new(), detail: String::new() }
+    CardText { title: one_line(name), body, context: String::new(), detail: String::new() }
 }
 
 /// The card for a finished, failed or waiting session. `None` for states that get no card.
@@ -45,12 +45,38 @@ pub fn session_card(s: &Session) -> Option<CardText> {
     // The detail box is only worth its room when Claude said more than the two lines above it
     let shown = s.last_message.len() + s.context.len();
     let detail = if s.full.len() > shown + 40 { s.full.clone() } else { String::new() };
-    Some(CardText { title: s.name().to_string(), body, context: s.context.clone(), detail })
+    Some(CardText { title: one_line(s.name()), body, context: s.context.clone(), detail })
+}
+
+/// What a running tool is doing, for a working row
+pub fn doing_line(tool: &str, input: &serde_json::Value) -> String {
+    let field = |k: &str| input.get(k).and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    let file = |k: &str| field(k).map(|p| p.trim_end_matches('/').rsplit('/').next().unwrap_or(p).to_string());
+    let line = match tool {
+        "Bash" | "PowerShell" | "Monitor" => match field("command").and_then(|c| c.lines().next()) {
+            // "Running ``" is 10 characters: cut the command so the closing backtick survives
+            Some(c) => format!("Running `{}`", truncate(c, 110)),
+            None => format!("Using {tool}"),
+        },
+        "Edit" | "MultiEdit" | "Write" => file("file_path").map_or_else(|| format!("Using {tool}"), |f| format!("Editing {f}")),
+        "NotebookEdit" => file("notebook_path").map_or_else(|| format!("Using {tool}"), |f| format!("Editing {f}")),
+        "Read" => file("file_path").map_or_else(|| format!("Using {tool}"), |f| format!("Reading {f}")),
+        "Grep" | "Glob" => "Searching files".to_string(),
+        "WebSearch" => field("query").map_or_else(|| format!("Using {tool}"), |q| format!("Searching \"{q}\"")),
+        "WebFetch" => field("url").map_or_else(|| format!("Using {tool}"), |u| format!("Fetching {u}")),
+        "Task" | "Agent" => "Running a subagent".to_string(),
+        t if t.starts_with("mcp__") => {
+            let name = t.splitn(3, "__").nth(2).unwrap_or(t);
+            format!("Calling {}", name.replace('_', " "))
+        }
+        _ => format!("Using {tool}"),
+    };
+    truncate(&one_line(&line), 120)
 }
 
 /// One line in the menu's Claude Sessions section
 pub fn menu_line(s: &Session) -> String {
-    format!("{} — {}", s.name(), s.state().display_name())
+    format!("{} — {}", one_line(s.name()), s.state().display_name())
 }
 
 /// AppleScript text for a string literal
@@ -132,6 +158,9 @@ mod tests {
             title: String::new(),
             updated: 0.0,
             pending: vec![],
+            tools: vec![],
+            seq: 1,
+            since: 0.0,
         }
     }
 
@@ -173,11 +202,51 @@ mod tests {
     }
 
     #[test]
+    fn names_stay_on_one_line() {
+        let mut s = session(SessionState::Done, "");
+        s.title = "Fix\nSafari\texport".into();
+        assert_eq!(menu_line(&s), "Fix Safari export — done");
+        assert_eq!(session_card(&s).unwrap().title, "Fix Safari export");
+        let p = PendingRequest {
+            id: 1,
+            session_id: "s".into(),
+            cwd: String::new(),
+            host: Host::Ghostty,
+            tool: "Bash".into(),
+            summary: "ls".into(),
+            suggestion: None,
+        };
+        assert_eq!(permission_card(&p, "a\r\nb").title, "a  b");
+    }
+
+    #[test]
     fn script_escapes_paths() {
         assert_eq!(applescript_string(r#"a"b\c"#), r#""a\"b\\c""#);
         let s = ghostty_focus_script("/Users/me/my \"odd\" dir/");
         assert!(s.contains(r#"working directory is "/Users/me/my \"odd\" dir""#), "{s}");
         assert!(s.contains(r#"working directory is "/Users/me/my \"odd\" dir/""#));
         assert!(s.starts_with("tell application \"Ghostty\""));
+    }
+
+    #[test]
+    fn doing_lines() {
+        use serde_json::json;
+        assert_eq!(doing_line("Bash", &json!({"command": "cargo test\necho hi"})), "Running `cargo test`");
+        assert_eq!(doing_line("Edit", &json!({"file_path": "/a/b/draw.rs"})), "Editing draw.rs");
+        assert_eq!(doing_line("Read", &json!({"file_path": "NOTES.md"})), "Reading NOTES.md");
+        assert_eq!(doing_line("WebSearch", &json!({"query": "codex pet"})), "Searching \"codex pet\"");
+        assert_eq!(doing_line("mcp__kb__read_page", &json!({})), "Calling read page");
+        assert_eq!(doing_line("Frobnicate", &json!({})), "Using Frobnicate");
+        let long = doing_line("Bash", &json!({"command": "x".repeat(500)}));
+        assert!(long.chars().count() <= 120);
+        assert!(long.ends_with("…`"), "{long}");
+    }
+
+    #[test]
+    fn doing_lines_stay_on_one_line() {
+        use serde_json::json;
+        assert_eq!(doing_line("WebSearch", &json!({"query": "a\nb\tc\rd"})), "Searching \"a b c d\"");
+        assert_eq!(doing_line("Weird\nTool", &json!({})), "Using Weird Tool");
+        assert_eq!(doing_line("WebFetch", &json!({"url": "http://x/\ny"})), "Fetching http://x/ y");
     }
 }

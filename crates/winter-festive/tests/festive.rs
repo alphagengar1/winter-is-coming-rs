@@ -16,7 +16,6 @@ struct Sim {
     settings: AppSettings,
     time: f64,
     status: StatusGlow,
-    pet: PetMood,
 }
 
 impl Sim {
@@ -37,7 +36,6 @@ impl Sim {
             settings,
             time: 0.0,
             status: StatusGlow::None,
-            pet: PetMood::Hidden,
         }
     }
 
@@ -66,7 +64,6 @@ impl Sim {
             wind: &self.wind,
             status: self.status,
             alert_age: f64::INFINITY,
-            pet: self.pet,
         }
     }
 
@@ -205,7 +202,7 @@ fn drawing_registers_art_once_and_pushes_expected_sprites() {
     let mut s = Sim::new();
     let mut sink = RecordingSink::default();
     let art = FestiveArt::register(&mut sink);
-    assert_eq!(sink.slots.len(), 18); // 12 festive textures + the Santa cap, a blush and 4 bubbles for the Claude pet
+    assert_eq!(sink.slots.len(), 12); // 12 festive textures
     let atlas_bytes: u32 = sink.slots.iter().map(|(_, w, h)| w * h * 4).sum();
     assert!(atlas_bytes < 340_000, "festive art uses {atlas_bytes} bytes");
 
@@ -364,73 +361,4 @@ fn status_halo_is_clearly_bigger_than_a_plain_twinkle() {
     // Events glow a little more than the plain lights, without a wide bloom
     assert!(done > plain, "an event halo stands out: {plain} → {done}");
     assert!(biggest(StatusGlow::Waiting) > plain);
-}
-
-/// A stand-in for a Clawd on Desk SVG (the real art is not in this repo): a clay-orange body on the
-/// Clawd grid
-const PET_FIXTURE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-15 -25 45 45" width="500" height="500">
-  <rect x="2" y="6" width="11" height="7" fill="#DE886D"/>
-  <rect x="3" y="13" width="9" height="2" fill="#DE886D"/>
-</svg>"##;
-
-#[test]
-fn claude_pet_shows_status_on_the_main_display() {
-    let mut s = Sim::new();
-    let mut sink = RecordingSink::default();
-    let mut art = FestiveArt::register(&mut sink);
-    s.step(&CursorState::default());
-    let count = |sink: &RecordingSink, tex: u16| sink.sprites.iter().filter(|p| p.tex == tex).count();
-
-    // Without Clawd on Desk art there is no pet, even when connected
-    s.pet = PetMood::Idle;
-    sink.sprites.clear();
-    art.draw(&mut sink, &s.festive, &s.view());
-    assert_eq!(count(&sink, art.cap), 0, "no art, no pet");
-
-    let img = winter_festive::pet::render(PET_FIXTURE.as_bytes()).unwrap();
-    let poses = (0..5).map(|_| winter_festive::pet::PetImage { w_px: img.w_px, h_px: img.h_px, rgba: img.rgba.clone(), feet: img.feet, head: img.head }).collect();
-    art.register_pet(&mut sink, &winter_festive::pet::PetArt { poses });
-
-    s.pet = PetMood::Hidden;
-    sink.sprites.clear();
-    art.draw(&mut sink, &s.festive, &s.view());
-    assert_eq!(count(&sink, art.pet[0]), 0, "hidden until Claude Code is connected");
-
-    s.pet = PetMood::Idle;
-    sink.sprites.clear();
-    art.draw(&mut sink, &s.festive, &s.view());
-    assert_eq!(count(&sink, art.pet[0]), 1);
-    assert_eq!(count(&sink, art.cap), 1, "a Santa cap");
-    assert!(art.bubbles.iter().all(|b| count(&sink, *b) == 0), "no bubble while idle");
-    let body = sink.sprites.iter().find(|p| p.tex == art.pet[0]).unwrap();
-    assert!(body.layer == layer::FRONT && body.x > 1300.0 && body.y < 120.0, "bottom right: {} {}", body.x, body.y);
-    let cap = sink.sprites.iter().find(|p| p.tex == art.cap).unwrap();
-    assert!(cap.y > body.y, "the cap is above the feet");
-
-    for (mood, pose, bubble) in [
-        (PetMood::Working, 1, art.bubbles[3]),
-        (PetMood::Waiting, 2, art.bubbles[0]),
-        (PetMood::Done { since: s.time }, 3, art.bubbles[1]),
-        (PetMood::Error { since: s.time }, 4, art.bubbles[2]),
-    ] {
-        s.pet = mood;
-        sink.sprites.clear();
-        art.draw(&mut sink, &s.festive, &s.view());
-        assert_eq!(count(&sink, art.pet[pose]), 1, "{mood:?}");
-        assert_eq!(count(&sink, bubble), 1, "{mood:?}");
-    }
-
-    // Old news: back to idle
-    s.pet = PetMood::Done { since: s.time - PET_NEWS - 1.0 };
-    sink.sprites.clear();
-    art.draw(&mut sink, &s.festive, &s.view());
-    assert!(art.bubbles.iter().all(|b| count(&sink, *b) == 0));
-
-    // Not on a second display
-    let mut v = s.view();
-    v.display = Rect::new(1440.0, 0.0, 1280.0, 800.0);
-    v.pet = PetMood::Waiting;
-    sink.sprites.clear();
-    art.draw(&mut sink, &s.festive, &v);
-    assert_eq!(count(&sink, art.cap), 0);
 }

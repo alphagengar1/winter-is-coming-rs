@@ -4,6 +4,8 @@ The full design, with the diagram and review comments, is the Claude Doc
 "Claude session status in WinterIsComing: design"
 (https://claude.ai/artifact/RamdbqFTppZQGxDqGJBgrg). This file keeps the decisions in the repository.
 
+The cards and the still pet were replaced on 2026-12-19: see `2026-12-19-corner-pet-design.md`.
+
 ## Intent
 
 WinterIsComing shows the state of every local Claude Code session, lets the user approve or deny

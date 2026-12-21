@@ -286,12 +286,30 @@ impl Preferences {
             vec![b.empty(), claude_status.into_super().into_super()],
             vec![b.empty(), claude_button.into_super().into_super()],
             b.note("Connect adds WinterIsComing's hooks to ~/.claude/settings.json (a backup is kept next to it). Disconnect takes them out again. Other hooks stay as they are."),
-            b.toggle("Show cards for permission requests and finished sessions", flag!(claude_cards)),
+            b.toggle("Show the tray of sessions above the pet", flag!(claude_cards)),
             b.toggle("Play a sound when Claude needs you or is done", flag!(claude_sounds)),
             b.toggle("Control-Shift-Y allows and Control-Shift-N denies the newest request", flag!(claude_hotkeys)),
             b.toggle("Show the Claude pet (Clawd) in a Santa cap", flag!(claude_snowman)),
-            b.note("The lights under the menu bar glow amber while a session waits for you and blink when one is done, also when Christmas lights are off. Open brings forward the Ghostty terminal or the Claude app."),
+            b.slider("Pet size:", num!(claude_pet_size), 64.0, 160.0, "Small", "Large"),
         ];
+        let mut claude = claude;
+        let pets = super::petart::list();
+        if pets.len() > 1 {
+            let names: Vec<&str> = pets.iter().map(|p| p.name.as_str()).collect();
+            claude.push(b.popup(
+                "Pet:",
+                &names,
+                (
+                    |s: &AppSettings| super::petart::list().iter().position(|p| p.id == s.claude_pet),
+                    |s: &mut AppSettings, i: usize| {
+                        if let Some(p) = super::petart::list().get(i) {
+                            s.claude_pet = p.id.clone()
+                        }
+                    },
+                ),
+            ));
+        }
+        claude.push(b.note("The lights under the menu bar glow amber while a session waits for you and blink when one is done, also when Christmas lights are off. Click the pet to fold the tray."));
         tabs.addTabViewItem(&b.tab("Claude", claude));
 
         // General

@@ -264,8 +264,16 @@ fn handle(s: &Shared, mut stream: TcpStream) {
         || !s.cards.load(Ordering::Acquire)
         || ANSWER_IN_CLAUDE.contains(&input.tool_name.as_str())
     {
-        respond(&mut stream, "200 OK", b"");
-        (s.notify)(ServerMsg::Event(input, host));
+        // Tell the app first: a fast PreToolUse/PostToolUse pair must arrive in the order it was sent,
+        // and Claude Code sends the next event only after this answer
+        let is_request = input.hook_event_name == "PermissionRequest";
+        if is_request {
+            respond(&mut stream, "200 OK", b"");
+            (s.notify)(ServerMsg::Event(input, host));
+        } else {
+            (s.notify)(ServerMsg::Event(input, host));
+            respond(&mut stream, "200 OK", b"");
+        }
         return;
     }
 
@@ -372,6 +380,22 @@ mod tests {
                 _ => continue,
             }
         }
+    }
+
+    #[test]
+    fn an_event_reaches_the_app_before_the_answer_is_written() {
+        use std::sync::atomic::AtomicBool;
+        let seen = Arc::new(AtomicBool::new(false));
+        let flag = seen.clone();
+        // A slow app: if the answer were written first, the client would read it while `seen` is false
+        let notify: Notify = Arc::new(move |_| {
+            std::thread::sleep(Duration::from_millis(250));
+            flag.store(true, Ordering::SeqCst);
+        });
+        let s = Server::start_on(SocketAddr::from(([127, 0, 0, 1], 0)), "tok".into(), notify, fast()).unwrap();
+        let (status, _) = reply(send(s.port(), "Stop", STOP, AUTH));
+        assert!(status.contains("200"));
+        assert!(seen.load(Ordering::SeqCst), "the answer came before the app was told");
     }
 
     #[test]

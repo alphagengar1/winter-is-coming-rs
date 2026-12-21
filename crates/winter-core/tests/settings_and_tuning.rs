@@ -232,3 +232,12 @@ fn wind_loop_is_quiet_bounded_and_seamless() {
     let biggest = lp.windows(2).fold(0f32, |m, w| m.max((w[1] - w[0]).abs()));
     assert!((lp[0] - lp[lp.len() - 1]).abs() <= biggest * 1.5);
 }
+
+#[test] fn pet_settings_default_and_clamp() {
+    let s = AppSettings::default();
+    assert_eq!((s.claude_pet.as_str(), s.claude_pet_size, s.claude_tray_folded), ("clawd", 96.0, false));
+    let mut t = s.clone(); t.claude_pet_size = 500.0;
+    assert_eq!(t.clamped().claude_pet_size, 160.0);
+    t.claude_pet_size = 1.0;
+    assert_eq!(t.clamped().claude_pet_size, 64.0);
+}

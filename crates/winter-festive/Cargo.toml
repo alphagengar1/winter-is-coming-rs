@@ -9,5 +9,3 @@ rust-version.workspace = true
 [dependencies]
 winter-core.workspace = true
 winter-render.workspace = true
-# Renders the Claude pet from Clawd on Desk's own SVG files on the user's Mac (no text, no images)
-resvg = { version = "0.51", default-features = false }

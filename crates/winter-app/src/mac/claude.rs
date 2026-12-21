@@ -1,47 +1,43 @@
-//! Claude Code session status on the Mac: the local server's messages, the cards, the jump to a
-//! session, sounds and hot keys. The status logic itself lives in `winter-claude`.
+//! Claude Code session status on the Mac: the local server's messages, the tray of session rows
+//! above the pet in the bottom-right corner, the jump to a session, sounds and hot keys. The status
+//! logic itself lives in `winter-claude`.
 //!
 //! Everything here works whether snow is showing or paused. Only the lights part of the look needs
 //! the overlays (see `StatusGlow`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use objc2::rc::Retained;
-use objc2::{define_class, MainThreadMarker, MainThreadOnly};
-use objc2_app_kit::{
-    NSBackingStoreType, NSColor, NSEvent, NSPanel, NSScreen, NSSound, NSStatusWindowLevel, NSWindowCollectionBehavior,
-    NSWindowStyleMask,
-};
-use objc2_foundation::{NSPoint, NSRect, NSSize, NSString};
-use winter_claude::present::{self, CardText, CLAUDE_APP_BUNDLE, GHOSTTY_BUNDLE};
-use winter_claude::{settings_file, Change, SessionState, Decision, Host, PendingRequest, Server, ServerMsg, Sessions};
+use objc2::MainThreadMarker;
+use objc2_app_kit::{NSSound, NSWorkspace};
+use objc2_foundation::NSString;
+use winter_claude::present::{self, CLAUDE_APP_BUNDLE, GHOSTTY_BUNDLE};
+use winter_claude::tray::{self, Row, RowKind, Tray};
+use winter_claude::{settings_file, Change, Decision, Host, PendingRequest, Server, ServerMsg, SessionState, Sessions};
 use winter_core::AppSettings;
-use winter_festive::{PetMood, StatusGlow, DONE_BLINK, PET_NEWS};
+use winter_festive::{StatusGlow, DONE_BLINK};
 
-use super::cardlook::{self, CardKind};
+use super::corner::Corner;
 use super::delegate::Delegate;
 use super::hotkeys::{self, HotKeys};
+use super::petart::{self, PetInfo};
+use super::rowlook::RowState;
 use super::with_app;
 
 /// Port the hooks post to
 pub const PORT: u16 = 47823;
-const CARD_W: f64 = 380.0;
-const PERMISSION_H: f64 = 120.0;
-const SESSION_H: f64 = 116.0;
-/// A session card with a line of context
-const SESSION_CONTEXT_H: f64 = 132.0;
-const MARGIN: f64 = 12.0;
-const GAP: f64 = 8.0;
-const MAX_CARDS: usize = 4;
-/// Card ids from here on are session cards; below are permission request ids
-const SESSION_CARD_BASE: u64 = 1 << 40;
+/// Tag numbers from here on are tray rows; below are permission request ids
+const ROW_BASE: u64 = 1 << 40;
 
 /// Messages from the server threads, drained on the main thread
 static INBOX: Mutex<Vec<ServerMsg>> = Mutex::new(Vec::new());
 
+/// What a button in a tray row does. Its tag is `CardAction::tag(number, action)`, where the number
+/// is a request id (the request buttons) or a row number (everything else).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CardAction {
     Allow,
@@ -50,76 +46,263 @@ pub enum CardAction {
     InTerminal,
     Open,
     Dismiss,
+    /// Show or hide everything Claude said, in a tray row
+    Expand,
+    /// Open or close the reply box of a tray row
+    Reply,
 }
 
 impl CardAction {
-    const ALL: [CardAction; 6] =
-        [CardAction::Allow, CardAction::AlwaysAllow, CardAction::Deny, CardAction::InTerminal, CardAction::Open, CardAction::Dismiss];
+    const ALL: [CardAction; 8] = [
+        CardAction::Allow,
+        CardAction::AlwaysAllow,
+        CardAction::Deny,
+        CardAction::InTerminal,
+        CardAction::Open,
+        CardAction::Dismiss,
+        CardAction::Expand,
+        CardAction::Reply,
+    ];
 
-    pub fn tag(card: u64, a: CardAction) -> isize {
+    pub fn tag(number: u64, a: CardAction) -> isize {
         let i = CardAction::ALL.iter().position(|x| *x == a).unwrap_or(5) as u64;
-        ((card << 3) | i) as isize
+        ((number << 3) | i) as isize
     }
 
     pub fn decode(tag: isize) -> (u64, CardAction) {
         let t = tag as u64;
-        (t >> 3, CardAction::ALL[((t & 7) as usize).min(5)])
+        (t >> 3, CardAction::ALL[(t & 7) as usize])
     }
 }
 
-define_class!(
-    /// A card window. It can take keys when you click its reply box (borderless panels cannot by
-    /// default), without making this app the active app.
-    #[unsafe(super(NSPanel))]
-    #[thread_kind = MainThreadOnly]
-    #[name = "WinterCardPanel"]
-    pub struct CardPanel;
+/// What the number in a tag stands for
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    /// An open permission request (the server's id)
+    Request(u64),
+    /// A tray row (a number from `row_nos`)
+    Row(u64),
+}
 
-    impl CardPanel {
-        #[unsafe(method(canBecomeKeyWindow))]
-        fn can_become_key(&self) -> bool {
-            true
+fn target(n: u64) -> Target {
+    if n >= ROW_BASE {
+        Target::Row(n)
+    } else {
+        Target::Request(n)
+    }
+}
+
+/// The session whose row has number `n`
+fn session_of_row(row_nos: &HashMap<String, u64>, n: u64) -> Option<String> {
+    row_nos.iter().find(|(_, v)| **v == n).map(|(k, _)| k.clone())
+}
+
+/// The newest open request: the largest id
+fn newest_request(requests: &[PendingRequest]) -> Option<u64> {
+    requests.iter().map(|r| r.id).max()
+}
+
+/// The pet with id `id`, else the first one
+fn pick_pet<'a>(list: &'a [PetInfo], id: &str) -> Option<&'a PetInfo> {
+    list.iter().find(|p| p.id == id).or(list.first())
+}
+
+/// Rows (unfolded) of a kind other than Working that appeared since the last call: true when one
+/// did. `alerted` remembers, per session, the `seq` it was last alerted for.
+fn new_alerts(rows: &[Row], seq_of: impl Fn(&str) -> Option<u64>, alerted: &mut HashMap<String, u64>) -> bool {
+    let mut any = false;
+    for r in rows.iter().filter(|r| r.kind != RowKind::Working) {
+        let Some(seq) = seq_of(&r.session) else { continue };
+        if alerted.get(&r.session) != Some(&seq) {
+            alerted.insert(r.session.clone(), seq);
+            any = true;
         }
     }
-);
-
-struct Card {
-    id: u64,
-    session: String,
-    kind: CardKind,
-    permission: bool,
-    panel: Retained<CardPanel>,
-    height: f64,
+    any
 }
 
-impl Card {
-    fn close(self) {
-        self.panel.orderOut(None);
-        self.panel.close();
+/// A second click within this long after answering one request, on a DIFFERENT request, is taken
+/// as a double click that landed on the row that slid under the pointer, and ignored
+const ANSWER_GUARD: f64 = 0.4;
+
+/// True when a click answering request `id` at `now` should be ignored: another request was
+/// answered less than [`ANSWER_GUARD`] seconds ago
+fn ignore_click_answer(last: Option<(u64, f64)>, id: u64, now: f64) -> bool {
+    last.is_some_and(|(prev, at)| prev != id && now - at < ANSWER_GUARD)
+}
+
+/// Opening a row dismisses it only when it is news to read: a done or failed row. A working row,
+/// a question or a permission request stays.
+fn dismiss_on_open(state: SessionState, asks: bool) -> bool {
+    match state {
+        SessionState::Done => !asks,
+        SessionState::Error => true,
+        _ => false,
     }
+}
+
+/// How a reply reaches its session
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Delivery {
+    /// Typed into the Ghostty terminal in the session's folder
+    Ghostty,
+    /// Typed into the tmux pane in the session's folder
+    Tmux,
+    /// Pasted into the session's chat in the Claude app
+    ClaudeApp,
+    /// Put on the clipboard and the session brought forward, to paste by hand
+    ClipboardAndJump,
+}
+
+/// How to deliver a reply to session `id`. Ghostty and tmux find the terminal by folder, so when
+/// another live session runs in the same folder on the same host the text could land in the wrong
+/// one: then it goes on the clipboard instead. The Claude app (or an unknown host) gets the text
+/// only when the session's chat can be found (`chat_found`, asked only then); otherwise it would
+/// be pasted into whatever chat is in front.
+fn reply_delivery(sessions: &Sessions, id: &str, chat_found: impl FnOnce() -> bool) -> Delivery {
+    let Some(s) = sessions.get(id) else { return Delivery::ClipboardAndJump };
+    let shared = sessions.list().iter().any(|o| o.id != s.id && o.cwd == s.cwd && o.host == s.host);
+    match &s.host {
+        Host::Ghostty if !shared => Delivery::Ghostty,
+        Host::Terminal(t) if t == "tmux" && !shared => Delivery::Tmux,
+        Host::ClaudeApp | Host::Unknown => {
+            if chat_found() {
+                Delivery::ClaudeApp
+            } else {
+                Delivery::ClipboardAndJump
+            }
+        }
+        _ => Delivery::ClipboardAndJump,
+    }
+}
+
+/// How often a session with no name yet may be searched for one in the Claude app's records
+/// (seconds). The search reads every record (about 30 files, several MB), so a burst of tool
+/// events must not repeat it.
+const TITLE_SCAN_NAMELESS: f64 = 5.0;
+/// The same, for a Claude app session named from its transcript while its record was not found yet
+const TITLE_SCAN_NAMED: f64 = 60.0;
+
+/// May a session be searched for its Claude app record at `now`, last searched at `last`?
+fn may_scan(last: Option<f64>, now: f64, named: bool) -> bool {
+    let every = if named { TITLE_SCAN_NAMED } else { TITLE_SCAN_NAMELESS };
+    last.is_none_or(|t| now - t >= every)
+}
+
+/// Where a session's name comes from, remembered so it can be read again cheaply
+#[derive(Default)]
+struct TitleSource {
+    /// The transcript (from the hooks), its size when its name was last read, and that name
+    transcript: String,
+    transcript_len: Option<u64>,
+    transcript_title: String,
+    /// The Claude app's record file once found, its time when last read, and its name
+    desktop: Option<PathBuf>,
+    desktop_mtime: Option<SystemTime>,
+    desktop_title: String,
+    /// When the records were last searched for this session (`now()` seconds)
+    last_scan: Option<f64>,
+}
+
+/// Ways an open permission request leaves
+#[derive(Clone, Copy, Debug)]
+enum Leave<'a> {
+    /// The user answered request `id` from its row (the caller sends the decision)
+    Answered(u64),
+    /// The server says request `id` ended (answered in Claude Code, connection closed, timed out)
+    Gone(u64),
+    /// The session stopped, ended or was interrupted: its requests go back to Claude Code
+    Session(&'a str),
+    /// The tray was switched off: every request goes back to Claude Code
+    All,
+}
+
+/// Forget the requests that leave `how`, in `requests` and in `Session::pending`. Returns the ids
+/// to hand back to Claude Code (`Decision::Release`).
+fn close_requests(sessions: &mut Sessions, requests: &mut Vec<PendingRequest>, how: Leave, now: f64) -> Vec<u64> {
+    let (gone, release): (Vec<u64>, bool) = match how {
+        Leave::Answered(id) | Leave::Gone(id) => (vec![id], false),
+        Leave::Session(s) => (requests.iter().filter(|r| r.session_id == s).map(|r| r.id).collect(), true),
+        Leave::All => (requests.iter().map(|r| r.id).collect(), true),
+    };
+    for id in &gone {
+        sessions.remove_pending(*id, now);
+    }
+    requests.retain(|r| !gone.contains(&r.id));
+    if let Leave::Session(s) = how {
+        // Ids the session still lists without a request here: a row with no buttons; drop them
+        let stale: Vec<u64> = sessions.get(s).map(|x| x.pending.clone()).unwrap_or_default();
+        for id in stale {
+            sessions.remove_pending(id, now);
+        }
+    }
+    if release {
+        gone
+    } else {
+        Vec::new()
+    }
+}
+
+/// The few settings `refresh` needs, copied at `apply_settings`
+struct View {
+    /// `claude_cards`: show the tray; off hands every request straight back to Claude Code
+    tray_on: bool,
+    /// `claude_tray_folded`
+    folded: bool,
+    /// `claude_snowman`: show the pet
+    pet_on: bool,
+    /// `respect_reduce_motion` and the system setting
+    reduce_motion: bool,
 }
 
 pub struct Claude {
-    mtm: MainThreadMarker,
-    delegate: Retained<Delegate>,
     server: Option<Server>,
     pub sessions: Sessions,
-    /// Oldest first
-    cards: Vec<Card>,
-    requests: HashMap<u64, PendingRequest>,
-    next_card: u64,
+    /// Open permission requests, oldest first
+    requests: Vec<PendingRequest>,
+    /// The pet and the tray of rows above it
+    pub corner: Corner,
+    tray: Tray,
+    /// The number each session's row uses in its tags; never reused in a run
+    row_nos: HashMap<String, u64>,
+    next_row: u64,
+    /// Sessions whose row shows everything Claude said
+    expanded: HashSet<String>,
+    /// The session whose row has its reply box open
+    replying: Option<String>,
+    /// Per session, the `seq` an alert was last raised for
+    alerted: HashMap<String, u64>,
+    /// Per session, where its name is read from
+    titles: HashMap<String, TitleSource>,
+    /// Cached at `refresh` for the lights (drawn every frame): the most urgent row, and whether an
+    /// undismissed done row is up (false while the tray is off)
+    top: Option<RowKind>,
+    unread: bool,
+    view: View,
+    /// `apply_settings` ran once: until then `refresh` draws nothing
+    applied: bool,
+    /// The pet id last asked for and the size it is drawn at
+    pet_id: Option<String>,
+    pet_size: Option<f64>,
+    /// The id of the pet actually loaded
+    pet_loaded: Option<String>,
+    /// The pet has waved since it (or this pet) first showed
+    greeted: bool,
     clock: Instant,
     done_at: Option<Instant>,
     error_at: Option<Instant>,
-    /// When the newest card popped up
+    /// When the newest row that wants a look appeared
     alert_at: Option<Instant>,
+    /// The request answered last and when (`now()` seconds), for the double-click guard
+    last_answer: Option<(u64, f64)>,
     hot_keys: HotKeys,
-    cards_on: bool,
     hot_keys_on: bool,
     /// The app's hooks are in Claude Code's settings (even when the server could not start)
     hooks_installed: bool,
     /// Why the server is not running, for the Preferences tab
     pub problem: Option<String>,
+    /// The launch update of the hook entries failed: shown whether or not the server runs
+    hooks_problem: Option<String>,
 }
 
 fn s(t: &str) -> Retained<NSString> {
@@ -154,25 +337,43 @@ fn play(name: &str) {
     }
 }
 
+/// Reduce Motion as the snow takes it: the system setting, when the app follows it
+fn reduce_motion(st: &AppSettings) -> bool {
+    st.respect_reduce_motion && NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
 impl Claude {
     pub fn new(mtm: MainThreadMarker, delegate: Retained<Delegate>) -> Self {
         Claude {
-            mtm,
-            delegate,
             server: None,
             sessions: Sessions::new(),
-            cards: Vec::new(),
-            requests: HashMap::new(),
-            next_card: SESSION_CARD_BASE,
+            requests: Vec::new(),
+            corner: Corner::new(mtm, delegate),
+            tray: Tray::default(),
+            row_nos: HashMap::new(),
+            next_row: ROW_BASE,
+            expanded: HashSet::new(),
+            replying: None,
+            alerted: HashMap::new(),
+            titles: HashMap::new(),
+            top: None,
+            unread: false,
+            view: View { tray_on: true, folded: false, pet_on: false, reduce_motion: false },
+            applied: false,
+            pet_id: None,
+            pet_size: None,
+            pet_loaded: None,
+            greeted: false,
             clock: Instant::now(),
             done_at: None,
             error_at: None,
             alert_at: None,
+            last_answer: None,
             hot_keys: HotKeys::default(),
-            cards_on: true,
             hot_keys_on: true,
             hooks_installed: false,
             problem: None,
+            hooks_problem: None,
         }
     }
 
@@ -192,13 +393,17 @@ impl Claude {
 
     /// One line for the Preferences tab
     pub fn status_line(&self) -> String {
-        match (&self.server, &self.problem) {
+        let line = match (&self.server, &self.problem) {
             (Some(_), _) => {
                 let n = self.sessions.list().len();
                 format!("Connected to Claude Code. {n} active session{}.", if n == 1 { "" } else { "s" })
             }
             (None, Some(p)) => p.clone(),
             (None, None) => "Not connected. Connect adds WinterIsComing's hooks to ~/.claude/settings.json.".into(),
+        };
+        match &self.hooks_problem {
+            Some(p) => format!("{line} {p}"),
+            None => line,
         }
     }
 
@@ -215,7 +420,7 @@ impl Claude {
         });
         match Server::start(port, token, notify) {
             Ok(server) => {
-                server.set_cards_enabled(self.cards_on);
+                server.set_cards_enabled(self.view.tray_on);
                 self.server = Some(server);
                 self.problem = None;
             }
@@ -225,14 +430,26 @@ impl Claude {
                 ));
             }
         }
+        self.refresh();
     }
 
     /// At launch: listen when the hooks are already in Claude Code's settings
     pub fn start_if_connected(&mut self) {
-        let Ok((_, Some(text))) = read_settings_file() else { return };
+        let Ok((path, Some(text))) = read_settings_file() else { return };
         let (Some(port), Some(token)) = (settings_file::connected_port(&text), settings_file::connected_token(&text)) else {
             return;
         };
+        // An older install lacks the newer hooks: add them, keeping the port and token. A failure
+        // has its own field: `problem` belongs to the server start.
+        self.hooks_problem = None;
+        if !settings_file::is_current(&text, port, &token) {
+            let written = settings_file::connect(Some(&text), port, &token)
+                .map_err(|e| e.to_string())
+                .and_then(|new| settings_file::write_with_backup(&path, &new).map_err(|e| format!("Could not write {}: {e}", path.display())));
+            if let Err(e) = written {
+                self.hooks_problem = Some(format!("Could not update Claude Code's hooks: {e}"));
+            }
+        }
         self.hooks_installed = true;
         self.start_server(port, token);
     }
@@ -243,6 +460,7 @@ impl Claude {
         let new = settings_file::connect(text.as_deref(), PORT, &token).map_err(|e| e.to_string())?;
         settings_file::write_with_backup(&path, &new).map_err(|e| format!("Could not write {}: {e}", path.display()))?;
         self.hooks_installed = true;
+        self.hooks_problem = None;
         if let Some(mut old) = self.server.take() {
             old.stop();
         }
@@ -257,16 +475,17 @@ impl Claude {
             settings_file::write_with_backup(&path, &new).map_err(|e| format!("Could not write {}: {e}", path.display()))?;
         }
         self.hooks_installed = false;
+        self.hooks_problem = None;
         if let Some(mut server) = self.server.take() {
             server.stop();
         }
-        for c in self.cards.drain(..) {
-            c.close();
-        }
         self.requests.clear();
         self.sessions = Sessions::new();
+        self.expanded.clear();
+        self.replying = None;
+        self.alerted.clear();
         self.problem = None;
-        self.hot_keys.set(false);
+        self.refresh();
         Ok(())
     }
 
@@ -274,40 +493,82 @@ impl Claude {
         if let Some(mut server) = self.server.take() {
             server.stop();
         }
-        for c in self.cards.drain(..) {
-            c.close();
-        }
+        self.requests.clear();
+        self.corner.set_tray_visible(false);
+        self.corner.set_pet_visible(false);
         self.hot_keys.set(false);
     }
 
     pub fn apply_settings(&mut self, st: &AppSettings) {
-        self.cards_on = st.claude_cards;
         self.hot_keys_on = st.claude_hotkeys;
+        self.view.tray_on = st.claude_cards;
         if let Some(server) = &self.server {
+            // Off hands every open request back to Claude Code
             server.set_cards_enabled(st.claude_cards);
         }
         if !st.claude_cards {
-            let ids: Vec<u64> = self.cards.iter().map(|c| c.id).collect();
-            for id in ids {
-                self.close_card(id);
+            let now = self.now();
+            for id in close_requests(&mut self.sessions, &mut self.requests, Leave::All, now) {
+                self.release(id);
             }
         }
-        self.update_hot_keys();
+        self.view.folded = st.claude_tray_folded;
+        self.view.pet_on = st.claude_snowman;
+        // The art is decoded only when the pet itself changes; a new size re-lays out what is loaded
+        if self.pet_id.as_deref() != Some(st.claude_pet.as_str()) {
+            self.load_pet(&st.claude_pet, st.claude_pet_size);
+            self.pet_id = Some(st.claude_pet.clone());
+            self.pet_size = Some(st.claude_pet_size);
+        } else if self.pet_size != Some(st.claude_pet_size) {
+            self.corner.set_size(st.claude_pet_size);
+            self.pet_size = Some(st.claude_pet_size);
+        }
+        self.set_reduce_motion(reduce_motion(st));
+        self.applied = true;
+        self.refresh();
+    }
+
+    /// Load pet `id` (else the first pet found) drawn `size` points wide
+    fn load_pet(&mut self, id: &str, size: f64) {
+        let list = petart::list();
+        let art = pick_pet(&list, id).and_then(petart::load);
+        let loaded = art.as_ref().map(|a| a.info.id.clone());
+        self.corner.set_art(art, size);
+        if loaded != self.pet_loaded {
+            // A different pet: it waves again when it shows
+            self.greeted = false;
+            self.pet_loaded = loaded;
+        }
+    }
+
+    fn set_reduce_motion(&mut self, on: bool) {
+        self.view.reduce_motion = on;
+        self.corner.set_reduce_motion(on);
+    }
+
+    /// Give request `id` back to Claude Code, which then asks the user itself
+    fn release(&self, id: u64) {
+        if let Some(server) = &self.server {
+            server.answer(id, Decision::Release);
+        }
     }
 
     // MARK: Messages
 
-    /// Handle every waiting server message. Returns true when something changed.
+    /// Handle every waiting server message, then redraw once. Returns true when something changed.
     pub fn drain(&mut self, st: &AppSettings) -> bool {
         let msgs = match INBOX.lock() {
             Ok(mut inbox) => std::mem::take(&mut *inbox),
             Err(_) => return false,
         };
-        let changed = !msgs.is_empty();
+        if msgs.is_empty() {
+            return false;
+        }
         for m in msgs {
             self.handle(m, st);
         }
-        changed
+        self.refresh();
+        true
     }
 
     fn sound(&self, st: &AppSettings, name: &str) {
@@ -316,72 +577,267 @@ impl Claude {
         }
     }
 
+    /// One server message; `drain` refreshes after the batch
     fn handle(&mut self, m: ServerMsg, st: &AppSettings) {
         let now = self.now();
         match m {
             ServerMsg::Event(ev, host) => {
-                let back_at_work = matches!(ev.hook_event_name.as_str(), "UserPromptSubmit" | "SessionStart" | "PostToolUse");
                 let id = ev.session_id.clone();
+                let was = self.sessions.get(&id).map(|s| s.state());
                 let change = self.sessions.apply(&ev, host, now);
-                // The chat's name, read when a card may show it (not on every tool call): the Claude
-                // app's sidebar name for its sessions, else the name in the transcript
-                if ev.hook_event_name != "PostToolUse" {
-                    let app_title = winter_claude::desktop::find(&id).map(|d| d.title).filter(|t| !t.is_empty());
-                    if let Some(t) = app_title.or_else(|| winter_claude::summary::chat_title(&ev.transcript_path)) {
-                        self.sessions.set_title(&id, t);
+                // The chat's name: looked up on any event while the session has none (or its Claude
+                // app record is not found yet), at most every few seconds; the slow tick keeps it
+                // current after that (`refresh_titles`)
+                if self.sessions.get(&id).is_some() {
+                    let src = self.titles.entry(id.clone()).or_default();
+                    if !ev.transcript_path.is_empty() {
+                        src.transcript = ev.transcript_path.clone();
                     }
+                    let (named, app) = self.sessions.get(&id).map_or((false, false), |s| (!s.title.is_empty(), s.host == Host::ClaudeApp));
+                    let wanted = src.desktop.is_none() && (!named || app);
+                    if wanted && may_scan(src.last_scan, now, named) {
+                        src.last_scan = Some(now);
+                        self.update_title(&id, true);
+                    }
+                }
+                // Back at work, from whatever event moved it there (UserPromptSubmit, SessionStart,
+                // PreToolUse, PostToolUse, PostToolUseFailure): the old row's expansion and reply
+                // box are stale
+                let back_at_work = self.sessions.get(&id).is_some_and(|s| s.state() == SessionState::Working)
+                    && was != Some(SessionState::Working);
+                if back_at_work {
+                    self.clear_row_state(&id);
+                }
+                // Escape: Claude Code dropped its open requests; hand them back so none waits on a row
+                if ev.hook_event_name == "Interrupt" {
+                    self.release_session(&id);
                 }
                 match change {
                     Some(Change::Done(id)) | Some(Change::Error(id)) => {
-                        let failed = self.sessions.get(&id).is_some_and(|s| s.state() == winter_claude::SessionState::Error);
+                        let failed = self.sessions.get(&id).is_some_and(|s| s.state() == SessionState::Error);
                         if failed {
                             self.error_at = Some(Instant::now());
                         } else {
                             self.done_at = Some(Instant::now());
                         }
-                        self.close_session_cards(&id, true);
+                        self.release_session(&id);
                         self.sound(st, "Tink");
-                        self.show_session_card(&id);
                     }
-                    Some(Change::Waiting(id)) => {
-                        self.close_session_cards(&id, false);
-                        self.sound(st, "Tink");
-                        self.show_session_card(&id);
+                    Some(Change::Waiting(_)) => self.sound(st, "Tink"),
+                    Some(Change::Ended(id)) => {
+                        self.release_session(&id);
+                        self.clear_row_state(&id);
+                        self.row_nos.remove(&id);
+                        self.alerted.remove(&id);
+                        self.titles.remove(&id);
+                        self.tray.forget(&self.sessions);
                     }
-                    Some(Change::Ended(id)) => self.close_session_cards(&id, true),
-                    None => {
-                        if back_at_work {
-                            self.close_session_cards(&id, false);
-                        }
-                    }
+                    None => {}
                 }
             }
             ServerMsg::Permission(p) => {
-                if !self.cards_on {
-                    // Cards went off while this request came in: Claude Code asks itself
-                    if let Some(server) = &self.server {
-                        server.answer(p.id, Decision::Release);
-                    }
+                if !self.view.tray_on {
+                    // The tray went off while this request came in: Claude Code asks itself
+                    self.release(p.id);
                     return;
                 }
                 self.sessions.add_pending(&p.session_id, &p.cwd, p.host.clone(), p.id, now);
-                self.close_session_cards(&p.session_id, false);
-                self.show_permission_card(&p);
                 self.sound(st, "Glass");
-                self.requests.insert(p.id, p);
+                self.requests.retain(|r| r.id != p.id);
+                self.requests.push(p);
             }
             ServerMsg::PermissionGone(id) => {
-                self.sessions.remove_pending(id);
-                self.requests.remove(&id);
-                self.close_card(id);
+                close_requests(&mut self.sessions, &mut self.requests, Leave::Gone(id), now);
             }
         }
-        self.update_hot_keys();
+    }
+
+    /// Hand every open request of `session` back to Claude Code, so it never waits on a row that is
+    /// gone (the session stopped, ended or was interrupted)
+    fn release_session(&mut self, session: &str) {
+        let now = self.now();
+        for id in close_requests(&mut self.sessions, &mut self.requests, Leave::Session(session), now) {
+            self.release(id);
+        }
+    }
+
+    /// Close the expansion and reply box of `session`'s row
+    fn clear_row_state(&mut self, session: &str) {
+        self.expanded.remove(session);
+        if self.replying.as_deref() == Some(session) {
+            self.replying = None;
+        }
     }
 
     pub fn prune(&mut self) {
         let now = self.now();
+        let before = self.sessions.list().len();
         self.sessions.prune(now);
+        self.tray.forget(&self.sessions);
+        // Only when a session went: rebuilding the rows every few seconds would disturb a reply
+        if self.sessions.list().len() != before {
+            self.refresh();
+        }
+    }
+
+    /// Turn working sessions that went silent into quiet ones; follow the system's Reduce Motion
+    pub fn settle(&mut self, st: &AppSettings) {
+        let rm = reduce_motion(st);
+        if rm != self.view.reduce_motion {
+            self.set_reduce_motion(rm);
+        }
+        let now = self.now();
+        let quieted = self.sessions.settle(now);
+        let renamed = self.refresh_titles();
+        if quieted || renamed {
+            self.refresh();
+        }
+    }
+
+    /// Read every session's name again from where it was found, without searching: the Claude
+    /// app's record only when its file changed, the transcript only when it grew. True when a
+    /// name changed.
+    fn refresh_titles(&mut self) -> bool {
+        let ids: Vec<String> = self.sessions.list().iter().map(|s| s.id.clone()).collect();
+        let mut changed = false;
+        for id in ids {
+            changed |= self.update_title(&id, false);
+        }
+        changed
+    }
+
+    /// Bring session `id`'s name up to date: the Claude app's name for the chat, else the name in
+    /// its transcript. `scan` allows searching all app records when its record is not known yet.
+    /// True when the name changed.
+    fn update_title(&mut self, id: &str, scan: bool) -> bool {
+        let Some(current) = self.sessions.get(id).map(|s| s.title.clone()) else { return false };
+        let src = self.titles.entry(id.to_string()).or_default();
+        let mtime = |p: &PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        if let Some(path) = src.desktop.clone() {
+            let now_mtime = mtime(&path);
+            if now_mtime.is_none() {
+                // The record is gone: search again later
+                src.desktop = None;
+                src.desktop_title.clear();
+            } else if now_mtime != src.desktop_mtime {
+                src.desktop_mtime = now_mtime;
+                match winter_claude::desktop::reread(&path, id) {
+                    Some(d) => src.desktop_title = d.title,
+                    None => {
+                        src.desktop = None;
+                        src.desktop_title.clear();
+                    }
+                }
+            }
+        } else if scan {
+            if let Some(d) = winter_claude::desktop::find(id) {
+                src.desktop_mtime = mtime(&d.path);
+                src.desktop = Some(d.path);
+                src.desktop_title = d.title;
+            }
+        }
+        let mut new = src.desktop_title.clone();
+        if new.is_empty() && !src.transcript.is_empty() {
+            let len = std::fs::metadata(&src.transcript).map(|m| m.len()).ok();
+            if len.is_some() && len != src.transcript_len {
+                src.transcript_len = len;
+                src.transcript_title = winter_claude::summary::chat_title(&src.transcript).unwrap_or_default();
+            }
+            new = src.transcript_title.clone();
+        }
+        if new.is_empty() || new == current {
+            return false;
+        }
+        self.sessions.set_title(id, new);
+        true
+    }
+
+    // MARK: Corner
+
+    /// The pet's frame timer fired
+    pub fn corner_tick(&mut self) {
+        self.corner.tick();
+    }
+
+    /// The pointer entered or left the pet
+    pub fn corner_hover(&mut self, inside: bool) {
+        self.corner.hover(inside);
+    }
+
+    /// The pointer entered or left the row numbered `row_no`. The row view shows and hides its
+    /// hover controls itself, so nothing is rebuilt here: a rebuild would replace the view under
+    /// the pointer and wipe a reply being typed.
+    pub fn row_hover(&mut self, _row_no: u64, _inside: bool) {}
+
+    fn row_no(&mut self, session: &str) -> u64 {
+        if let Some(n) = self.row_nos.get(session) {
+            return *n;
+        }
+        let n = self.next_row;
+        self.next_row += 1;
+        self.row_nos.insert(session.to_string(), n);
+        n
+    }
+
+    /// Push the sessions into the corner: rows, badge, the pet's animation and visibility; the
+    /// lights' cache; the hot keys
+    fn refresh(&mut self) {
+        // At launch the server starts before the settings arrive: draw nothing until they have
+        if !self.applied {
+            return;
+        }
+        self.tray.forget(&self.sessions);
+        let sessions = &self.sessions;
+        self.row_nos.retain(|k, _| sessions.get(k).is_some());
+        self.alerted.retain(|k, _| sessions.get(k).is_some());
+        self.titles.retain(|k, _| sessions.get(k).is_some());
+        self.expanded.retain(|k| sessions.get(k).is_some());
+        if self.replying.as_ref().is_some_and(|r| sessions.get(r).is_none()) {
+            self.replying = None;
+        }
+
+        // The pet is the only fold control: without it the tray shows unfolded
+        let pet = self.view.pet_on && self.listening() && self.pet_loaded.is_some();
+        let folded = self.view.folded && pet;
+
+        // Unfolded, for the alert. With the tray off the rows are still recorded as seen, so
+        // switching it on later does not alert for old rows.
+        self.tray.folded = false;
+        let all = self.tray.rows(&self.sessions, &self.requests);
+        let sessions = &self.sessions;
+        if new_alerts(&all, |id| sessions.get(id).map(|s| s.seq), &mut self.alerted) && self.view.tray_on {
+            self.alert_at = Some(Instant::now());
+        }
+        self.tray.folded = folded;
+        // The pet follows the sessions even with the tray off; the lights only follow drawn rows
+        self.top = self.tray.top(&self.sessions, &self.requests);
+        self.unread = self.view.tray_on && self.tray.has(RowKind::Done, &self.sessions, &self.requests);
+
+        let rows = if folded { self.tray.rows(&self.sessions, &self.requests) } else { all };
+        let mut list = Vec::with_capacity(rows.len());
+        for row in rows {
+            let n = self.row_no(&row.session);
+            let st = RowState {
+                expanded: self.expanded.contains(&row.session),
+                replying: self.replying.as_deref() == Some(row.session.as_str()),
+                // The row view tracks the pointer itself
+                hovered: false,
+            };
+            let host = self.sessions.get(&row.session).map(|s| s.host.clone()).unwrap_or_default();
+            list.push((row, n, st, reply_placeholder(&host)));
+        }
+        self.corner.set_rows(&list);
+        let n = if folded && self.view.tray_on { self.tray.count(&self.sessions, &self.requests) } else { 0 };
+        self.corner.set_badge(n, self.top);
+        self.corner.set_anim(tray::anim(self.top));
+        self.corner.set_tray_visible(self.view.tray_on);
+
+        self.corner.set_pet_visible(pet);
+        if pet && !self.greeted {
+            self.corner.greet();
+            self.greeted = true;
+        }
+        self.update_hot_keys();
     }
 
     // MARK: Look
@@ -398,8 +854,8 @@ impl Claude {
         if s.needs_permission > 0 {
             return StatusGlow::Waiting;
         }
-        // Claude ended on a question and its card is still up
-        if s.waiting_input > 0 || self.cards.iter().any(|c| c.kind == CardKind::Question) {
+        // Claude ended on a question and its row is the most urgent one in the tray
+        if s.waiting_input > 0 || (self.view.tray_on && self.top == Some(RowKind::Question)) {
             return StatusGlow::Input;
         }
         let recent = |t: Option<Instant>| t.map(|t| t.elapsed().as_secs_f64()).filter(|e| *e < DONE_BLINK);
@@ -410,8 +866,8 @@ impl Claude {
             (None, Some(e)) => return StatusGlow::Error { since: model_time - e },
             _ => {}
         }
-        // After the flash, a done card that is still up keeps the strand gently green and gold
-        if self.cards.iter().any(|c| c.kind == CardKind::Done) {
+        // After the flash, a done row not yet dismissed keeps the strand gently green and gold
+        if self.unread {
             return StatusGlow::Unread;
         }
         if s.working > 0 {
@@ -421,84 +877,117 @@ impl Claude {
         }
     }
 
-    /// Seconds since the newest card popped up (infinity if none yet)
+    /// Seconds since the newest row that wants a look appeared (infinity if none yet)
     pub fn alert_age(&self) -> f64 {
         self.alert_at.map_or(f64::INFINITY, |t| t.elapsed().as_secs_f64())
     }
 
-    /// What the Claude pet shows at model time `model_time`
-    pub fn pet(&self, model_time: f64, enabled: bool) -> PetMood {
-        if !enabled || !self.listening() {
-            return PetMood::Hidden;
-        }
-        if self.attention() > 0 {
-            return PetMood::Waiting;
-        }
-        let recent = |t: Option<Instant>| t.map(|t| t.elapsed().as_secs_f64()).filter(|e| *e < PET_NEWS);
-        // The most recent news wins
-        match (recent(self.done_at), recent(self.error_at)) {
-            (Some(d), Some(e)) if e < d => return PetMood::Error { since: model_time - e },
-            (Some(d), _) => return PetMood::Done { since: model_time - d },
-            (None, Some(e)) => return PetMood::Error { since: model_time - e },
-            _ => {}
-        }
-        if self.sessions.summary().working > 0 {
-            PetMood::Working
-        } else {
-            PetMood::Idle
-        }
-    }
-
     // MARK: Actions
 
+    /// A button or click in a tray row (`claudeCard:`)
     pub fn card_action(&mut self, tag: isize) {
-        let (id, action) = CardAction::decode(tag);
-        let decision = match action {
-            CardAction::Allow => Some(Decision::Allow),
-            CardAction::AlwaysAllow => Some(Decision::AllowAlways),
-            CardAction::Deny => Some(Decision::Deny),
-            CardAction::InTerminal => Some(Decision::Release),
-            CardAction::Open => {
-                if let Some(session) = self.cards.iter().find(|c| c.id == id).map(|c| c.session.clone()) {
-                    self.jump(&session);
-                }
-                if id >= SESSION_CARD_BASE {
-                    self.close_card(id);
-                }
-                return;
-            }
-            CardAction::Dismiss => {
-                self.close_card(id);
-                return;
-            }
-        };
-        if let (Some(d), Some(server)) = (decision, &self.server) {
-            server.answer(id, d);
-        }
-        if action == CardAction::InTerminal {
-            if let Some(session) = self.cards.iter().find(|c| c.id == id).map(|c| c.session.clone()) {
-                self.jump(&session);
-            }
-        }
-        self.close_card(id);
-        self.update_hot_keys();
+        self.act(tag, true);
     }
 
-    /// Return in a card's reply box: send `text` to the card's session as the next prompt, then close
-    /// the card. Ghostty and tmux get it typed in; elsewhere it goes on the clipboard and the
-    /// session opens, ready to paste.
-    pub fn reply(&mut self, card: u64, text: &str) {
+    /// `click`: from the mouse (the double-click guard applies), else from a hot key
+    fn act(&mut self, tag: isize, click: bool) {
+        let (n, action) = CardAction::decode(tag);
+        match target(n) {
+            Target::Request(id) => self.request_action(id, action, click),
+            Target::Row(n) => self.row_action(n, action),
+        }
+        self.refresh();
+    }
+
+    fn request_action(&mut self, id: u64, action: CardAction, click: bool) {
+        let now = self.now();
+        if click && ignore_click_answer(self.last_answer, id, now) {
+            return;
+        }
+        let (session, tool) = match self.requests.iter().find(|r| r.id == id) {
+            Some(r) => (Some(r.session_id.clone()), r.tool.clone()),
+            None => (None, String::new()),
+        };
+        let decision = match action {
+            CardAction::Allow => Decision::Allow,
+            CardAction::AlwaysAllow => Decision::AllowAlways,
+            CardAction::Deny => Decision::Deny,
+            CardAction::InTerminal => Decision::Release,
+            // Only the four request buttons carry a request id
+            CardAction::Open | CardAction::Dismiss | CardAction::Expand | CardAction::Reply => return,
+        };
+        if let Some(server) = &self.server {
+            server.answer(id, decision);
+        }
+        self.last_answer = Some((id, now));
+        if let Some(s) = &session {
+            match action {
+                CardAction::InTerminal => self.jump(s),
+                // The denied tool will not run: it must not stay as the "running" line
+                CardAction::Deny => self.sessions.drop_denied_tool(s, &tool),
+                _ => {}
+            }
+        }
+        close_requests(&mut self.sessions, &mut self.requests, Leave::Answered(id), now);
+    }
+
+    fn row_action(&mut self, n: u64, action: CardAction) {
+        // A row gone by the time its event arrives: nothing to do
+        let Some(session) = session_of_row(&self.row_nos, n) else { return };
+        match action {
+            CardAction::Open => {
+                self.jump(&session);
+                let news = self.sessions.get(&session).is_some_and(|s| dismiss_on_open(s.state(), s.asks));
+                if news {
+                    self.tray.dismiss(&session, &self.sessions);
+                    self.clear_row_state(&session);
+                }
+            }
+            CardAction::Dismiss => {
+                self.tray.dismiss(&session, &self.sessions);
+                self.clear_row_state(&session);
+            }
+            CardAction::Expand => {
+                if !self.expanded.remove(&session) {
+                    self.expanded.insert(session);
+                }
+            }
+            CardAction::Reply => {
+                // A second press, or Escape in the box, closes it again
+                if self.replying.as_deref() == Some(session.as_str()) {
+                    self.replying = None;
+                } else {
+                    self.replying = Some(session);
+                    // The box must exist before it can take the keys
+                    self.refresh();
+                    self.corner.focus_reply(n);
+                }
+            }
+            CardAction::Allow | CardAction::AlwaysAllow | CardAction::Deny | CardAction::InTerminal => {}
+        }
+    }
+
+    /// Return in a row's reply box (`row` is the row's number): send `text` to the row's session as
+    /// the next prompt, then close the box. Ghostty and tmux get it typed in; elsewhere it goes on
+    /// the clipboard and the session opens, ready to paste (also when the terminal could be another
+    /// session's, see `reply_delivery`). If the session is gone by now, the text waits on the
+    /// clipboard.
+    pub fn reply(&mut self, row: u64, text: &str) {
         let text = text.trim().to_string();
         if text.is_empty() {
             return;
         }
-        let Some(session) = self.cards.iter().find(|c| c.id == card).map(|c| c.session.clone()) else { return };
-        let Some(s) = self.sessions.get(&session) else { return };
-        let cwd = s.cwd.clone();
-        match &s.host {
-            Host::Ghostty => reply_ghostty(cwd, text),
-            Host::Terminal(t) if t == "tmux" => reply_tmux(cwd, text),
-            Host::ClaudeApp | Host::Unknown => {
+        let session = session_of_row(&self.row_nos, row).filter(|id| self.sessions.get(id).is_some());
+        let Some(session) = session else {
+            copy_to_clipboard(&text);
+            return;
+        };
+        let cwd = self.sessions.get(&session).map(|s| s.cwd.clone()).unwrap_or_default();
+        let id = session.clone();
+        match reply_delivery(&self.sessions, &session, || winter_claude::desktop::find(&id).is_some()) {
+            Delivery::Ghostty => reply_ghostty(cwd, text),
+            Delivery::Tmux => reply_tmux(cwd, text),
+            Delivery::ClaudeApp => {
                 // Ask macOS for Accessibility at most once per launch; until it is granted the reply
                 // waits on the clipboard
                 static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -507,19 +996,22 @@ impl Claude {
                 }
                 reply_claude_app(session.clone(), text);
             }
-            _ => {
+            Delivery::ClipboardAndJump => {
                 copy_to_clipboard(&text);
                 self.jump(&session);
             }
         }
-        self.close_card(card);
+        if self.replying.as_deref() == Some(session.as_str()) {
+            self.replying = None;
+        }
+        self.refresh();
     }
 
-    /// Control-Shift-Y / N: answer the newest permission card
+    /// Control-Shift-Y / N: answer the newest open permission request
     pub fn hot_key(&mut self, key: u32) {
-        let Some(id) = self.cards.iter().rev().find(|c| c.permission).map(|c| c.id) else { return };
+        let Some(id) = newest_request(&self.requests) else { return };
         let action = if key == hotkeys::ALLOW { CardAction::Allow } else { CardAction::Deny };
-        self.card_action(CardAction::tag(id, action));
+        self.act(CardAction::tag(id, action), false);
     }
 
     /// Bring forward the place where session `id` runs
@@ -545,163 +1037,10 @@ impl Claude {
         }
     }
 
-
-
-    // MARK: Cards
-
+    /// The hot keys are registered while a request is open
     fn update_hot_keys(&mut self) {
-        let want = self.hot_keys_on && self.cards.iter().any(|c| c.permission);
+        let want = self.hot_keys_on && !self.requests.is_empty();
         self.hot_keys.set(want);
-    }
-
-    fn show_permission_card(&mut self, p: &PendingRequest) {
-        let name = self.sessions.get(&p.session_id).map(|s| s.name().to_string());
-        let text = present::permission_card(p, name.as_deref().unwrap_or_else(|| winter_claude::sessions::folder_name(&p.cwd)));
-        let mut buttons = vec![("Allow", CardAction::Allow)];
-        if p.suggestion.is_some() {
-            buttons.push(("Always Allow", CardAction::AlwaysAllow));
-        }
-        buttons.push(("Deny", CardAction::Deny));
-        if !matches!(p.host, Host::ClaudeApp) {
-            buttons.push(("Answer in Terminal", CardAction::InTerminal));
-        }
-        self.add_card(p.id, &p.session_id, CardKind::Permission, &text, &buttons);
-    }
-
-    /// A done, waiting or error card. It stays until the user dismisses it, opens the session, or
-    /// the session goes back to work or ends.
-    fn show_session_card(&mut self, session: &str) {
-        if !self.cards_on {
-            return;
-        }
-        let Some(s) = self.sessions.get(session) else { return };
-        let Some(text) = present::session_card(s) else { return };
-        let kind = match s.state() {
-            SessionState::Error => CardKind::Error,
-            SessionState::WaitingInput => CardKind::Question,
-            _ => CardKind::Done,
-        };
-        let kind = if kind == CardKind::Done && s.asks { CardKind::Question } else { kind };
-        let id = self.next_card;
-        self.next_card += 1;
-        self.add_card(id, session, kind, &text, &[]);
-    }
-
-    /// Close the cards of `session`: its done and waiting cards, and with `all` its permission cards too
-    /// Permission cards closed this way hand their request back to Claude Code, so it never waits on a
-    /// card that is gone.
-    fn close_session_cards(&mut self, session: &str, all: bool) {
-        let ids: Vec<(u64, bool)> =
-            self.cards.iter().filter(|c| c.session == session && (all || !c.permission)).map(|c| (c.id, c.permission)).collect();
-        for (id, permission) in ids {
-            if permission {
-                if let Some(server) = &self.server {
-                    server.answer(id, Decision::Release);
-                }
-                self.requests.remove(&id);
-            }
-            self.close_card(id);
-        }
-        if all {
-            // Requests of this session that never got a card (cards off, or more than fit)
-            let open: Vec<u64> = self.requests.values().filter(|r| r.session_id == session).map(|r| r.id).collect();
-            for id in open {
-                if let Some(server) = &self.server {
-                    server.answer(id, Decision::Release);
-                }
-                self.requests.remove(&id);
-            }
-        }
-    }
-
-    pub fn close_card(&mut self, id: u64) {
-        if let Some(i) = self.cards.iter().position(|c| c.id == id) {
-            self.cards.remove(i).close();
-            self.layout();
-            self.update_hot_keys();
-        }
-    }
-
-    fn add_card(&mut self, id: u64, session: &str, kind: CardKind, text: &CardText, buttons: &[(&str, CardAction)]) {
-        let mtm = self.mtm;
-        let permission = kind == CardKind::Permission;
-        let h = card_height(permission, text);
-        let frame = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(CARD_W, h));
-        let panel: Retained<CardPanel> = unsafe {
-            objc2::msg_send![
-                CardPanel::alloc(mtm),
-                initWithContentRect: frame,
-                styleMask: NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel,
-                backing: NSBackingStoreType::Buffered,
-                defer: false
-            ]
-        };
-        unsafe { panel.setReleasedWhenClosed(false) };
-        panel.setHidesOnDeactivate(false);
-        panel.setBecomesKeyOnlyIfNeeded(true);
-        panel.setFloatingPanel(true);
-        panel.setLevel(NSStatusWindowLevel);
-        panel.setOpaque(false);
-        panel.setBackgroundColor(Some(&NSColor::clearColor()));
-        panel.setHasShadow(true);
-        panel.setCollectionBehavior(
-            NSWindowCollectionBehavior::CanJoinAllSpaces
-                | NSWindowCollectionBehavior::Stationary
-                | NSWindowCollectionBehavior::FullScreenAuxiliary
-                | NSWindowCollectionBehavior::IgnoresCycle,
-        );
-
-        // The first button (Allow) is filled with the event colour; the rest are plain
-        let made: Vec<_> = buttons
-            .iter()
-            .enumerate()
-            .map(|(i, (label, action))| {
-                let primary = (permission && i == 0).then(|| kind.accent());
-                cardlook::button(label, CardAction::tag(id, *action), primary, &self.delegate, mtm)
-            })
-            .collect();
-        let open = cardlook::button("Open", CardAction::tag(id, CardAction::Open), None, &self.delegate, mtm);
-        // Session cards: a reply box instead of buttons, and a small ✕ to dismiss
-        let host = self.sessions.get(session).map(|s| s.host.clone()).unwrap_or_default();
-        let reply = (!permission).then(|| cardlook::reply_field(id as isize, reply_placeholder(&host), &self.delegate, mtm));
-        let close = (!permission).then(|| cardlook::close_button(CardAction::tag(id, CardAction::Dismiss), &self.delegate, mtm));
-        let view =
-            cardlook::card_view(kind, text, CARD_W, h, if permission { 3 } else { 2 }, &made, &open, reply.as_ref(), close.as_ref(), mtm);
-
-        panel.setContentView(Some(&view));
-        self.alert_at = Some(Instant::now());
-        self.cards.push(Card { id, session: session.to_string(), kind, permission, panel, height: h });
-        self.layout();
-    }
-
-    /// Stack the newest cards at the top right of the screen with the pointer
-    fn layout(&self) {
-        let mtm = self.mtm;
-        let mouse = NSEvent::mouseLocation();
-        let screens = NSScreen::screens(mtm);
-        let screen = screens
-            .iter()
-            .find(|sc| {
-                let f = sc.frame();
-                mouse.x >= f.origin.x && mouse.x < f.origin.x + f.size.width && mouse.y >= f.origin.y && mouse.y < f.origin.y + f.size.height
-            })
-            .or_else(|| NSScreen::mainScreen(mtm));
-        let Some(screen) = screen else { return };
-        let v = screen.visibleFrame();
-        let mut top = v.origin.y + v.size.height - MARGIN;
-        let x = v.origin.x + v.size.width - CARD_W - MARGIN;
-        // Newest first, permission cards ahead of session cards, so a request is never hidden
-        let order = self.cards.iter().rev().filter(|c| c.permission).chain(self.cards.iter().rev().filter(|c| !c.permission));
-        for (n, c) in order.enumerate() {
-            if n >= MAX_CARDS {
-                c.panel.orderOut(None);
-                continue;
-            }
-            let frame = NSRect::new(NSPoint::new(x, top - c.height), NSSize::new(CARD_W, c.height));
-            c.panel.setFrame_display(frame, true);
-            c.panel.orderFrontRegardless();
-            top -= c.height + GAP;
-        }
     }
 }
 
@@ -720,18 +1059,6 @@ fn open_claude_app_session(id: &str) {
         }
         focus_with_yabai(CLAUDE_APP_BUNDLE);
     });
-}
-
-fn card_height(permission: bool, text: &CardText) -> f64 {
-    if permission {
-        PERMISSION_H
-    } else if !text.detail.is_empty() {
-        SESSION_H + cardlook::DETAIL_H + 22.0
-    } else if text.context.is_empty() {
-        SESSION_H
-    } else {
-        SESSION_CONTEXT_H
-    }
 }
 
 fn reply_placeholder(host: &Host) -> &'static str {
@@ -965,85 +1292,226 @@ fn run_detached(cmd: &mut Command) -> bool {
     }
 }
 
-/// Renders sample cards (on a dark backdrop, since the frosted glass shows the screen behind it) to
-/// `<prefix>-<name>.png`
-pub fn snapshot_cards(mtm: MainThreadMarker, prefix: &str) -> i32 {
-    use objc2_app_kit::{NSAppearance, NSAppearanceNameDarkAqua, NSBitmapImageFileType, NSView};
-    use objc2_foundation::NSDictionary;
-    let delegate = Delegate::new(mtm, Default::default());
-    let text = |title: &str, body: &str, context: &str| CardText { title: title.into(), body: body.into(), context: context.into(), detail: String::new() };
-    let mut long = text("Fix Safari export button", "Should I also add a test for the Safari path, or leave it for the PR review?", "");
-    long.detail = "I found why the export button did nothing in Safari: the download link was created but never added to the page, and Safari ignores clicks on detached links.\n\nWhat I changed:\n• export.ts: append the link to the body before clicking, then remove it\n• Added a fallback that opens the file in a new tab when downloads are blocked\n\nAll 48 existing tests pass. There is no test that runs in Safari yet; adding one needs Playwright's WebKit browser (about 80 MB).\n\nShould I also add a test for the Safari path, or leave it for the PR review?".into();
-    let samples: [(&str, CardKind, CardText, Host); 5] = [
-        ("question-long", CardKind::Question, long, Host::Ghostty),
-        (
-            "question",
-            CardKind::Question,
-            text("Fix Safari export button", "Want me to also add a test for the Safari path?", "Fixed the export button so it works in Safari."),
-            Host::Ghostty,
-        ),
-        ("done", CardKind::Done, text("Gym routine rebuild plan", "Rebuilt the plan as four days a week.", "Each day now has a warm-up and three main lifts."), Host::ClaudeApp),
-        ("permission", CardKind::Permission, text("winter-is-coming-rs", "Claude wants to run:\ncargo test --workspace --release", ""), Host::Ghostty),
-        ("error", CardKind::Error, text("BFR OTA past chats", "API Error: overloaded, please try again.", ""), Host::Ghostty),
-    ];
-    let mut ok = 0;
-    for (name, kind, t, host) in samples {
-        let permission = kind == CardKind::Permission;
-        let h = card_height(permission, &t);
-        let made: Vec<_> = if permission {
-            [("Allow", CardAction::Allow), ("Deny", CardAction::Deny), ("Answer in Terminal", CardAction::InTerminal)]
-                .iter()
-                .enumerate()
-                .map(|(i, (l, a))| cardlook::button(l, CardAction::tag(1, *a), (i == 0).then(|| kind.accent()), &delegate, mtm))
-                .collect()
-        } else {
-            vec![]
-        };
-        let open = cardlook::button("Open", CardAction::tag(1, CardAction::Open), None, &delegate, mtm);
-        let reply = (!permission).then(|| cardlook::reply_field(1, reply_placeholder(&host), &delegate, mtm));
-        let close = (!permission).then(|| cardlook::close_button(CardAction::tag(1, CardAction::Dismiss), &delegate, mtm));
-        let card = cardlook::card_view(kind, &t, CARD_W, h, if permission { 3 } else { 2 }, &made, &open, reply.as_ref(), close.as_ref(), mtm);
-        let pad = 16.0;
-        let root = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(CARD_W + 2.0 * pad, h + 2.0 * pad)));
-        root.setWantsLayer(true);
-        if let Some(l) = root.layer() {
-            l.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(0.1, 0.12, 0.17, 1.0).CGColor()));
-        }
-        {
-            use objc2_app_kit::NSAppearanceCustomization;
-            unsafe { root.setAppearance(NSAppearance::appearanceNamed(NSAppearanceNameDarkAqua).as_deref()) };
-        }
-        card.setFrameOrigin(NSPoint::new(pad, pad));
-        // The frosted glass draws nothing off screen: give the card the dark tint it shows on a dark desktop
-        card.setWantsLayer(true);
-        if let Some(l) = card.layer() {
-            l.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(0.16, 0.17, 0.2, 0.96).CGColor()));
-        }
-        root.addSubview(&card);
-        root.layoutSubtreeIfNeeded();
-        let Some(rep) = root.bitmapImageRepForCachingDisplayInRect(root.bounds()) else { continue };
-        root.cacheDisplayInRect_toBitmapImageRep(root.bounds(), &rep);
-        let props = NSDictionary::new();
-        let Some(data) = (unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props) }) else { continue };
-        let path = format!("{prefix}-{name}.png");
-        if std::fs::write(&path, data.to_vec()).is_ok() {
-            println!("wrote {path}");
-            ok += 1;
-        }
-    }
-    if ok > 0 { 0 } else { 1 }
-}
 
 #[cfg(test)]
 mod tests {
-    use super::CardAction;
+    use super::*;
+    use winter_claude::tray::RowKind;
 
     #[test]
     fn card_tags_round_trip() {
         for a in CardAction::ALL {
-            for id in [1u64, 77, super::SESSION_CARD_BASE + 3] {
+            for id in [1u64, 77, super::ROW_BASE + 3] {
                 assert_eq!(CardAction::decode(CardAction::tag(id, a)), (id, a));
             }
         }
+    }
+
+    #[test]
+    fn tag_numbers_tell_requests_from_rows() {
+        assert_eq!(target(7), Target::Request(7));
+        assert_eq!(target(ROW_BASE - 1), Target::Request(ROW_BASE - 1));
+        assert_eq!(target(ROW_BASE), Target::Row(ROW_BASE));
+        let (n, a) = CardAction::decode(CardAction::tag(ROW_BASE + 2, CardAction::Reply));
+        assert_eq!((target(n), a), (Target::Row(ROW_BASE + 2), CardAction::Reply));
+    }
+
+    #[test]
+    fn row_numbers_find_their_session() {
+        let mut m = HashMap::new();
+        m.insert("a".to_string(), ROW_BASE);
+        m.insert("b".to_string(), ROW_BASE + 1);
+        assert_eq!(session_of_row(&m, ROW_BASE + 1).as_deref(), Some("b"));
+        assert_eq!(session_of_row(&m, ROW_BASE + 9), None);
+    }
+
+    fn req(id: u64) -> PendingRequest {
+        PendingRequest {
+            id,
+            session_id: "s".into(),
+            cwd: String::new(),
+            host: Host::Unknown,
+            tool: "Bash".into(),
+            summary: String::new(),
+            suggestion: None,
+        }
+    }
+
+    #[test]
+    fn hot_keys_take_the_newest_request() {
+        assert_eq!(newest_request(&[]), None);
+        assert_eq!(newest_request(&[req(4), req(9), req(2)]), Some(9));
+    }
+
+    #[test]
+    fn pet_by_id_else_the_first() {
+        let p = |id: &str| PetInfo { id: id.into(), name: id.into(), dir: std::path::PathBuf::new() };
+        let list = [p("clawd"), p("other")];
+        assert_eq!(pick_pet(&list, "other").map(|p| p.id.as_str()), Some("other"));
+        assert_eq!(pick_pet(&list, "gone").map(|p| p.id.as_str()), Some("clawd"));
+        assert!(pick_pet(&[], "clawd").is_none());
+    }
+
+    fn row(session: &str, kind: RowKind) -> Row {
+        Row {
+            session: session.into(),
+            kind,
+            title: String::new(),
+            body: String::new(),
+            detail: String::new(),
+            requests: Vec::new(),
+            can_reply: true,
+            can_dismiss: true,
+            updated: 0.0,
+        }
+    }
+
+    #[test]
+    fn alert_once_per_row_and_seq_and_never_for_working() {
+        let mut alerted = HashMap::new();
+        let seq = std::cell::Cell::new(1u64);
+        let seq_of = |_: &str| Some(seq.get());
+        assert!(!new_alerts(&[row("a", RowKind::Working)], seq_of, &mut alerted));
+        assert!(new_alerts(&[row("a", RowKind::Done)], seq_of, &mut alerted));
+        assert!(!new_alerts(&[row("a", RowKind::Done)], seq_of, &mut alerted));
+        seq.set(2);
+        assert!(new_alerts(&[row("a", RowKind::Question)], seq_of, &mut alerted));
+    }
+
+    fn req_in(id: u64, session: &str) -> PendingRequest {
+        PendingRequest { session_id: session.into(), ..req(id) }
+    }
+
+    /// Sessions a and b with requests 1, 2 (a) and 3 (b) open
+    fn open_three() -> (Sessions, Vec<PendingRequest>) {
+        let mut s = Sessions::new();
+        s.add_pending("a", "/p", Host::Ghostty, 1, 0.0);
+        s.add_pending("a", "/p", Host::Ghostty, 2, 0.0);
+        s.add_pending("b", "/q", Host::Ghostty, 3, 0.0);
+        (s, vec![req_in(1, "a"), req_in(2, "a"), req_in(3, "b")])
+    }
+
+    fn ids(r: &[PendingRequest]) -> Vec<u64> {
+        r.iter().map(|r| r.id).collect()
+    }
+
+    #[test]
+    fn answered_request_leaves_without_a_hand_back() {
+        let (mut s, mut r) = open_three();
+        assert!(close_requests(&mut s, &mut r, Leave::Answered(1), 5.0).is_empty());
+        assert_eq!(ids(&r), [2, 3]);
+        assert_eq!(s.get("a").unwrap().pending, [2]);
+        assert_eq!(s.get("a").unwrap().state(), SessionState::NeedsPermission);
+    }
+
+    #[test]
+    fn server_ended_request_leaves_without_a_hand_back() {
+        let (mut s, mut r) = open_three();
+        assert!(close_requests(&mut s, &mut r, Leave::Gone(3), 5.0).is_empty());
+        assert_eq!(ids(&r), [1, 2]);
+        assert_eq!(s.get("b").unwrap().state(), SessionState::Working);
+        // An id nobody knows changes nothing
+        assert!(close_requests(&mut s, &mut r, Leave::Gone(99), 5.0).is_empty());
+        assert_eq!(ids(&r), [1, 2]);
+    }
+
+    #[test]
+    fn stopped_session_hands_back_only_its_requests() {
+        let (mut s, mut r) = open_three();
+        assert_eq!(close_requests(&mut s, &mut r, Leave::Session("a"), 5.0), [1, 2]);
+        assert_eq!(ids(&r), [3]);
+        assert!(s.get("a").unwrap().pending.is_empty());
+        assert_eq!(s.get("b").unwrap().pending, [3]);
+    }
+
+    #[test]
+    fn session_ids_without_a_request_are_dropped() {
+        // Request 7 is listed by the session but the app never got its record: no row buttons
+        let (mut s, mut r) = open_three();
+        s.add_pending("a", "/p", Host::Ghostty, 7, 0.0);
+        assert_eq!(close_requests(&mut s, &mut r, Leave::Session("a"), 5.0), [1, 2]);
+        assert!(s.get("a").unwrap().pending.is_empty());
+    }
+
+    #[test]
+    fn ended_or_interrupted_session_hands_back_too() {
+        // Ended: the session is already gone from Sessions; its requests still go back
+        let (mut s, mut r) = open_three();
+        let end = winter_claude::HookInput { hook_event_name: "SessionEnd".into(), session_id: "b".into(), ..Default::default() };
+        s.apply(&end, Host::Unknown, 1.0);
+        assert_eq!(close_requests(&mut s, &mut r, Leave::Session("b"), 5.0), [3]);
+        assert_eq!(ids(&r), [1, 2]);
+        // Interrupted: Sessions cleared `pending`; the records here still go back
+        let int = winter_claude::HookInput { hook_event_name: "Interrupt".into(), session_id: "a".into(), ..Default::default() };
+        s.apply(&int, Host::Unknown, 2.0);
+        assert_eq!(close_requests(&mut s, &mut r, Leave::Session("a"), 5.0), [1, 2]);
+        assert!(r.is_empty());
+    }
+
+    #[test]
+    fn tray_off_hands_back_every_request() {
+        let (mut s, mut r) = open_three();
+        assert_eq!(close_requests(&mut s, &mut r, Leave::All, 5.0), [1, 2, 3]);
+        assert!(r.is_empty());
+        assert!(s.list().iter().all(|x| x.pending.is_empty()));
+    }
+
+    fn sessions_with(list: &[(&str, &str, Host)]) -> Sessions {
+        let mut s = Sessions::new();
+        for (id, cwd, host) in list {
+            let ev = winter_claude::HookInput { hook_event_name: "UserPromptSubmit".into(), session_id: (*id).into(), cwd: (*cwd).into(), ..Default::default() };
+            s.apply(&ev, host.clone(), 0.0);
+        }
+        s
+    }
+
+    #[test]
+    fn replies_are_typed_only_where_they_cannot_go_astray() {
+        let tmux = || Host::Terminal("tmux".into());
+        let s = sessions_with(&[("a", "/p", Host::Ghostty), ("b", "/q", tmux()), ("c", "/r", Host::ClaudeApp), ("d", "/s", Host::Unknown)]);
+        assert_eq!(reply_delivery(&s, "a", || false), Delivery::Ghostty);
+        assert_eq!(reply_delivery(&s, "b", || false), Delivery::Tmux);
+        assert_eq!(reply_delivery(&s, "c", || true), Delivery::ClaudeApp);
+        assert_eq!(reply_delivery(&s, "c", || false), Delivery::ClipboardAndJump, "Claude app, chat not found");
+        assert_eq!(reply_delivery(&s, "d", || true), Delivery::ClaudeApp);
+        assert_eq!(reply_delivery(&s, "d", || false), Delivery::ClipboardAndJump, "unknown host, chat not found");
+        assert_eq!(reply_delivery(&s, "gone", || true), Delivery::ClipboardAndJump);
+    }
+
+    #[test]
+    fn a_shared_folder_and_host_goes_to_the_clipboard() {
+        let tmux = || Host::Terminal("tmux".into());
+        let s = sessions_with(&[("a", "/p", Host::Ghostty), ("b", "/p", Host::Ghostty), ("c", "/q", tmux()), ("d", "/q", tmux()), ("e", "/p", tmux())]);
+        assert_eq!(reply_delivery(&s, "a", || true), Delivery::ClipboardAndJump);
+        assert_eq!(reply_delivery(&s, "c", || true), Delivery::ClipboardAndJump);
+        // Same folder, other host: no clash
+        assert_eq!(reply_delivery(&s, "e", || true), Delivery::Tmux);
+    }
+
+    #[test]
+    fn a_quick_second_click_on_another_request_is_ignored() {
+        assert!(!ignore_click_answer(None, 5, 10.0));
+        assert!(ignore_click_answer(Some((4, 10.0)), 5, 10.2));
+        assert!(!ignore_click_answer(Some((4, 10.0)), 5, 10.0 + ANSWER_GUARD));
+        assert!(!ignore_click_answer(Some((5, 10.0)), 5, 10.1), "the same request is not a slid row");
+    }
+
+    #[test]
+    fn open_dismisses_only_news() {
+        assert!(dismiss_on_open(SessionState::Done, false));
+        assert!(dismiss_on_open(SessionState::Error, false));
+        assert!(!dismiss_on_open(SessionState::Done, true), "a question stays");
+        assert!(!dismiss_on_open(SessionState::Working, false));
+        assert!(!dismiss_on_open(SessionState::WaitingInput, true));
+        assert!(!dismiss_on_open(SessionState::NeedsPermission, false));
+    }
+
+    #[test]
+    fn name_searches_are_throttled() {
+        assert!(may_scan(None, 0.0, false));
+        assert!(!may_scan(Some(10.0), 10.0 + TITLE_SCAN_NAMELESS - 0.1, false), "a burst of tool events scans once");
+        assert!(may_scan(Some(10.0), 10.0 + TITLE_SCAN_NAMELESS, false));
+        assert!(!may_scan(Some(10.0), 10.0 + TITLE_SCAN_NAMELESS, true), "named: much rarer");
+        assert!(may_scan(Some(10.0), 10.0 + TITLE_SCAN_NAMED, true));
     }
 }

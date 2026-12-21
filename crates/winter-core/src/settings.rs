@@ -120,6 +120,12 @@ pub struct AppSettings {
     /// The Claude pet in the bottom-right corner that shows what Claude is doing (the name is kept
     /// from the snowman it replaced, so saved settings still load)
     pub claude_snowman: bool,
+    /// Which pet is shown (the id of a pet folder; "clawd" is the built-in one)
+    pub claude_pet: String,
+    /// Pet height in points (64 to 160)
+    pub claude_pet_size: f64,
+    /// The tray of session rows is folded away (a click on the pet toggles it)
+    pub claude_tray_folded: bool,
 }
 
 impl Default for AppSettings {
@@ -163,6 +169,9 @@ impl Default for AppSettings {
             claude_sounds: true,
             claude_hotkeys: true,
             claude_snowman: true,
+            claude_pet: "clawd".to_string(),
+            claude_pet_size: 96.0,
+            claude_tray_folded: false,
             window_snow: true,
         }
     }
@@ -196,6 +205,7 @@ impl AppSettings {
         s.flyover_gap = if s.flyover_gap <= 0.0 || s.flyover_gap.is_nan() { 0.0 } else { c(s.flyover_gap, 120.0, 7200.0) };
         s.frame_rate = if s.frame_rate <= 30 { 30 } else { 60 };
         s.particle_budget = c(s.particle_budget, 0.25, 1.0);
+        s.claude_pet_size = c(s.claude_pet_size, 64.0, 160.0);
         s
     }
 

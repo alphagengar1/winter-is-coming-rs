@@ -10,8 +10,18 @@ use serde_json::{json, Map, Value};
 
 /// The hook events the app listens to. (`SessionStart` takes only command hooks, so a session first
 /// shows up with its first prompt.)
-pub const EVENTS: [&str; 7] =
-    ["UserPromptSubmit", "PermissionRequest", "PostToolUse", "Notification", "Stop", "StopFailure", "SessionEnd"];
+pub const EVENTS: [&str; 10] = [
+    "UserPromptSubmit",
+    "PermissionRequest",
+    "PreToolUse",
+    "PostToolUse",
+    "PostToolUseFailure",
+    "Interrupt",
+    "Notification",
+    "Stop",
+    "StopFailure",
+    "SessionEnd",
+];
 
 /// Start of every hook URL the app writes (followed by the port)
 pub const URL_PREFIX: &str = "http://127.0.0.1:";
@@ -148,7 +158,8 @@ pub fn connected_port(existing: &str) -> Option<u16> {
     let root = parse(Some(existing)).ok()?;
     let hooks = root.get("hooks")?.as_object()?;
     for groups in hooks.values() {
-        for g in groups.as_array()? {
+        let Some(groups) = groups.as_array() else { continue };
+        for g in groups {
             for h in g.get("hooks").and_then(Value::as_array).into_iter().flatten() {
                 if is_ours(h) {
                     let url = h.get("url")?.as_str()?;
@@ -173,6 +184,38 @@ pub fn connected_token(existing: &str) -> Option<String> {
         .flatten()
         .find(|h| is_ours(h))
         .and_then(|h| h.get("headers")?.get(TOKEN_HEADER)?.as_str().map(String::from))
+}
+
+/// The app's hooks are in `existing`: exactly one per event in [`EVENTS`], each with this port and
+/// token, and none anywhere else (no stale port or token, no duplicate, no other event)
+pub fn is_current(existing: &str, port: u16, token: &str) -> bool {
+    let Ok(root) = parse(Some(existing)) else { return false };
+    let Some(hooks) = root.get("hooks").and_then(Value::as_object) else { return false };
+    let url_start = format!("{URL_PREFIX}{port}{URL_PATH}");
+    for (event, groups) in hooks {
+        let Some(groups) = groups.as_array() else { continue };
+        let ours: Vec<&Value> =
+            groups.iter().filter_map(|g| g.get("hooks").and_then(Value::as_array)).flatten().filter(|h| is_ours(h)).collect();
+        if ours.is_empty() {
+            continue;
+        }
+        let want = format!("{url_start}{event}");
+        let good = EVENTS.contains(&event.as_str())
+            && ours.len() == 1
+            && ours[0].get("url").and_then(Value::as_str) == Some(want.as_str())
+            && ours[0].get("headers").and_then(|x| x.get(TOKEN_HEADER)).and_then(Value::as_str) == Some(token);
+        if !good {
+            return false;
+        }
+    }
+    EVENTS.iter().all(|e| hooks.get(*e).is_some_and(|g| g.is_array()) && has_ours(hooks, e))
+}
+
+fn has_ours(hooks: &Map<String, Value>, event: &str) -> bool {
+    hooks
+        .get(event)
+        .and_then(Value::as_array)
+        .is_some_and(|gs| gs.iter().filter_map(|g| g.get("hooks").and_then(Value::as_array)).flatten().any(is_ours))
 }
 
 /// Write `text` to `path`: the old file is first copied to `settings.json.winter-backup`, and the new
@@ -313,5 +356,114 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&real).unwrap(), "{\"a\":1}");
         assert_eq!(std::fs::metadata(&real).unwrap().permissions().mode() & 0o777, 0o600);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn old_seven() -> String {
+        let t = connect(None, 47823, "tok").unwrap();
+        let mut v: Value = serde_json::from_str(&t).unwrap();
+        for k in ["PreToolUse", "PostToolUseFailure", "Interrupt"] {
+            v["hooks"].as_object_mut().unwrap().remove(k);
+        }
+        serde_json::to_string_pretty(&v).unwrap()
+    }
+
+    #[test]
+    fn is_current_after_connect() {
+        let t = connect(None, 47823, "tok").unwrap();
+        assert!(is_current(&t, 47823, "tok"));
+        assert!(!is_current(&t, 47823, "other"));
+        assert!(!is_current(&t, 1, "tok"));
+    }
+
+    #[test]
+    fn is_current_false_for_the_old_seven_hooks_and_reconnect_fixes_it() {
+        let old = old_seven();
+        assert!(!is_current(&old, 47823, "tok"));
+        // a foreign hook under PreToolUse
+        let mut v: Value = serde_json::from_str(&old).unwrap();
+        v["hooks"]["PreToolUse"] = json!([{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "check.sh" }] }]);
+        let old = serde_json::to_string_pretty(&v).unwrap();
+        let new = connect(Some(&old), 47823, "tok").unwrap();
+        assert!(is_current(&new, 47823, "tok"));
+        let v: Value = serde_json::from_str(&new).unwrap();
+        assert_eq!(v["hooks"]["PreToolUse"][0]["hooks"][0]["command"], "check.sh");
+        assert_eq!(v["hooks"]["PreToolUse"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn is_current_false_for_junk() {
+        assert!(!is_current("[]", 47823, "tok"));
+        assert!(!is_current("not json", 47823, "tok"));
+    }
+
+    fn edit(text: &str, f: impl FnOnce(&mut Value)) -> String {
+        let mut v: Value = serde_json::from_str(text).unwrap();
+        f(&mut v);
+        serde_json::to_string_pretty(&v).unwrap()
+    }
+
+    #[test]
+    fn is_current_false_when_any_one_event_is_missing() {
+        let t = connect(None, 47823, "tok").unwrap();
+        for e in EVENTS {
+            let t2 = edit(&t, |v| {
+                v["hooks"].as_object_mut().unwrap().remove(e);
+            });
+            assert!(!is_current(&t2, 47823, "tok"), "{e}");
+        }
+    }
+
+    #[test]
+    fn is_current_false_for_stale_duplicate_or_extra_app_hooks() {
+        let t = connect(None, 47823, "tok").unwrap();
+        // one hook on another port
+        let t2 = edit(&t, |v| v["hooks"]["Stop"][0]["hooks"][0]["url"] = json!("http://127.0.0.1:1/winter-claude/Stop"));
+        assert!(!is_current(&t2, 47823, "tok"));
+        // one hook with another token
+        let t2 = edit(&t, |v| v["hooks"]["Stop"][0]["hooks"][0]["headers"][TOKEN_HEADER] = json!("old"));
+        assert!(!is_current(&t2, 47823, "tok"));
+        // a duplicate under one event
+        let t2 = edit(&t, |v| {
+            let h = v["hooks"]["Stop"][0]["hooks"][0].clone();
+            v["hooks"]["Stop"].as_array_mut().unwrap().push(json!({ "hooks": [h] }));
+        });
+        assert!(!is_current(&t2, 47823, "tok"));
+        // an app hook under an event outside EVENTS
+        let t2 = edit(&t, |v| {
+            let h = hook_entry("SubagentStop", 47823, "tok");
+            v["hooks"]["SubagentStop"] = json!([{ "hooks": [h] }]);
+        });
+        assert!(!is_current(&t2, 47823, "tok"));
+        // a foreign hook next to ours is fine
+        let t2 = edit(&t, |v| {
+            v["hooks"]["Stop"].as_array_mut().unwrap().push(json!({ "hooks": [{ "type": "command", "command": "x" }] }));
+        });
+        assert!(is_current(&t2, 47823, "tok"));
+    }
+
+    #[test]
+    fn connected_port_skips_events_that_are_not_arrays() {
+        let t = connect(None, 47823, "tok").unwrap();
+        let t = edit(&t, |v| {
+            let mut m = serde_json::Map::new();
+            m.insert("Foo".into(), json!({}));
+            for (k, x) in v["hooks"].as_object().unwrap() {
+                m.insert(k.clone(), x.clone());
+            }
+            v["hooks"] = Value::Object(m);
+        });
+        assert!(t.find("\"Foo\"").unwrap() < t.find("UserPromptSubmit").unwrap());
+        assert_eq!(connected_port(&t), Some(47823));
+        assert_eq!(connected_token(&t).as_deref(), Some("tok"));
+    }
+
+    #[test]
+    fn is_current_true_with_a_foreign_hook_in_the_same_group() {
+        let t = connect(None, 47823, "tok").unwrap();
+        let t = edit(&t, |v| {
+            let g = v["hooks"]["Stop"][0]["hooks"].as_array_mut().unwrap();
+            g.insert(0, json!({ "type": "command", "command": "say done" }));
+        });
+        assert!(is_current(&t, 47823, "tok"));
     }
 }

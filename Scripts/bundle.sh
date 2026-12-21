@@ -38,24 +38,35 @@ cat > "$APP/Contents/Info.plist" <<'PLIST'
 </dict>
 </plist>
 PLIST
-# The Claude pet (Clawd) for this personal build. Its art is not in the repo (Anthropic's character,
-# "All Rights Reserved" in Clawd on Desk), so it is fetched into the git-ignored assets/clawd once:
-# from an installed Clawd on Desk if there is one, else from the Clawd on Desk repository on GitHub.
-CLAWD=assets/clawd
-CLAWD_APP="/Applications/Clawd on Desk.app/Contents/Resources/app.asar.unpacked/assets/svg"
-CLAWD_URL=https://raw.githubusercontent.com/rullerzhou-afk/clawd-on-desk/main/assets/svg
-mkdir -p "$CLAWD"
-for f in clawd-static-base clawd-idle-living clawd-idle-reading clawd-working-thinking clawd-react-drag \
-         clawd-notification clawd-heart-eyes clawd-happy clawd-dizzy clawd-error; do
-    [[ -s "$CLAWD/$f.svg" ]] && continue
-    if [[ -f "$CLAWD_APP/$f.svg" ]]; then
-        cp "$CLAWD_APP/$f.svg" "$CLAWD/"
-    else
-        curl -fsSL "$CLAWD_URL/$f.svg" -o "$CLAWD/$f.svg" || { rm -f "$CLAWD/$f.svg"; echo "Could not fetch $f.svg"; }
+# The animated Claude pet (a community Clawd in the Codex pet format). Not in the repo: fetched once
+# into the git-ignored assets/pets/clawd.
+PET=assets/pets/clawd
+PET_ID=clawd-svg
+# Nothing here may stop the build: when the site is down or answers oddly, the app just has no pet.
+# Redirects are not followed, so nothing is fetched from outside https://codex-pets.net/.
+mkdir -p "$PET" || true
+if [[ ! -s "$PET/spritesheet.webp" ]]; then
+    SHEET_URL=$(curl -fsS --connect-timeout 10 --max-time 60 --proto =https -A "Mozilla/5.0" "https://codex-pets.net/api/pets/$PET_ID/share-data" 2>/dev/null \
+        | plutil -extract pet.spritesheetUrl raw - 2>/dev/null) || SHEET_URL=""
+    if [[ "$SHEET_URL" == https://codex-pets.net/* ]]; then
+        curl -fsS --connect-timeout 10 --max-time 60 --proto =https -A "Mozilla/5.0" "$SHEET_URL" -o "$PET/spritesheet.webp" 2>/dev/null || rm -f "$PET/spritesheet.webp"
     fi
-done
-mkdir -p "$APP/Contents/Resources/clawd"
-cp "$CLAWD"/*.svg "$APP/Contents/Resources/clawd/" 2>/dev/null || echo "No Clawd art: the Claude pet stays hidden"
+    # Keep only a picture of the expected size (1536 px wide); a bad download is not kept
+    SHEET_W=$(sips -g pixelWidth "$PET/spritesheet.webp" 2>/dev/null | awk '/pixelWidth/ {print $2}') || SHEET_W=""
+    if [[ "$SHEET_W" != 1536 ]]; then
+        rm -f "$PET/spritesheet.webp"
+        echo "Could not fetch the pet art"
+    fi
+fi
+if [[ -s "$PET/spritesheet.webp" ]]; then
+    printf '{"id":"clawd","displayName":"Clawd","spritesheetPath":"spritesheet.webp"}\n' > "$PET/pet.json" || true
+fi
+if [[ -s "$PET/spritesheet.webp" && -s "$PET/pet.json" ]] && mkdir -p "$APP/Contents/Resources/pets/clawd" \
+    && cp "$PET"/pet.json "$PET"/spritesheet.webp "$APP/Contents/Resources/pets/clawd/" 2>/dev/null; then
+    :
+else
+    echo "No pet art: the Claude pet stays hidden"
+fi
 codesign --force --sign - "$APP"
 if [[ "$1" == "--install" ]]; then
     # A real copy, not a symlink: Launch at login and Finder treat a linked app as the folder it points to

@@ -1,4 +1,4 @@
-//! Pictures of the light strand and the Claude pet in each status, drawn on the CPU the same way
+//! Pictures of the light strand in each status, drawn on the CPU the same way
 //! the Metal shader draws sprites. Run by hand:
 //!
 //!     WINTER_SNAPSHOT_DIR=/some/dir cargo test --release -p winter-festive --test snapshot -- --ignored
@@ -147,25 +147,21 @@ fn snapshots() {
     settings.lights = if std::env::var_os("WINTER_SNAPSHOT_WARM").is_some() { LightMode::Warm } else { LightMode::Multi };
 
     let mut sink = PixelSink::default();
-    let mut art = FestiveArt::register(&mut sink);
-    if let Some(p) = pet::load(std::path::Path::new(pet::CLAWD_SVG_DIR)) {
-        art.register_pet(&mut sink, &p);
-    }
+    let art = FestiveArt::register(&mut sink);
     let t = 100.0;
     let menu = 33.0;
     let strip = Rect::new(0.0, display.max_y() - menu - 60.0, 560.0, menu + 60.0);
-    let corner = Rect::new(display.max_x() - 150.0, 0.0, 150.0, 120.0);
-    let shots: [(&str, StatusGlow, PetMood); 8] = [
-        ("1-normal", StatusGlow::None, PetMood::Idle),
-        ("2-working", StatusGlow::Working, PetMood::Working),
-        ("3-needs-ok", StatusGlow::Waiting, PetMood::Waiting),
-        ("4-question", StatusGlow::Input, PetMood::Waiting),
-        ("5-done-flash", StatusGlow::Done { since: t - 0.8 }, PetMood::Done { since: t - 0.8 }),
-        ("6-done-unread", StatusGlow::Unread, PetMood::Idle),
-        ("7-error", StatusGlow::Error { since: t - 0.8 }, PetMood::Error { since: t - 0.8 }),
-        ("8-card-pops-up", StatusGlow::Unread, PetMood::Idle),
+    let shots: [(&str, StatusGlow); 8] = [
+        ("1-normal", StatusGlow::None),
+        ("2-working", StatusGlow::Working),
+        ("3-needs-ok", StatusGlow::Waiting),
+        ("4-question", StatusGlow::Input),
+        ("5-done-flash", StatusGlow::Done { since: t - 0.8 }),
+        ("6-done-unread", StatusGlow::Unread),
+        ("7-error", StatusGlow::Error { since: t - 0.8 }),
+        ("8-card-pops-up", StatusGlow::Unread),
     ];
-    for (name, status, pet) in shots {
+    for (name, status) in shots {
         let v = DisplayView {
             display_id: 1,
             display,
@@ -176,19 +172,12 @@ fn snapshots() {
             wind: &wind,
             status,
             alert_age: if name.contains("pops-up") { 0.3 } else { f64::INFINITY },
-            pet,
         };
         sink.sprites.clear();
         art.draw_lights(&mut sink, &v);
         let mut pic = Picture::new(strip, 2.0, display.max_y(), menu);
         pic.draw(&sink);
         pic.save(&dir.join(format!("lights-{name}.tga")));
-
-        sink.sprites.clear();
-        art.draw_pet(&mut sink, &v);
-        let mut pic = Picture::new(corner, 2.0, display.max_y(), menu);
-        pic.draw(&sink);
-        pic.save(&dir.join(format!("pet-{name}.tga")));
     }
     let _ = festive;
 }

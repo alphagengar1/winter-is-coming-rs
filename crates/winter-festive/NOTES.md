@@ -55,6 +55,7 @@ the festive parts of `SnowModel.swift` and `SnowScene.swift`. Pure Rust. It draw
 - Companion assembly as in the SpriteKit node tree: gallop, legs, reins, mirror when it turns, tilt, hover,
   and the hat swing.
 - Lights: the menu bar string and the front-window string, with sway, sag, twinkle and the visibility check.
+- The Santa cap (`art::santa_cap`, `SANTA_CAP`, 13 x 7 pixels at `PIX` = 3) is pixel art. This crate no longer draws the Claude pet: the app's corner window draws Clawd and puts the cap on its head, using the cap from here.
 - Frost on both bottom corners of each window. It is hidden behind front windows and off this display.
 - Penguin modes: walk, pause and slide. It stands on the ground snow and is hidden where a window covers it.
 - Flyover path, trail and distant bells. Shooting star, formation, gust, intensity and blown powder.

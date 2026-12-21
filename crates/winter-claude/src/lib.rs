@@ -8,10 +8,12 @@ pub mod desktop;
 pub mod hooks;
 pub mod permission;
 pub mod present;
+pub mod pet;
 pub mod server;
 pub mod sessions;
 pub mod settings_file;
 pub mod summary;
+pub mod tray;
 
 pub use hooks::{tool_summary, Host, HookInput};
 pub use permission::{permission_body, Decision, PendingRequest};

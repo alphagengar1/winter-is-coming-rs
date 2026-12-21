@@ -1,4 +1,4 @@
 /target
 /WinterIsComing.app
-# Clawd art for personal builds (see Scripts/bundle.sh); never commit it
-/assets/clawd
+# Pet art fetched by Scripts/bundle.sh; never commit it
+/assets/

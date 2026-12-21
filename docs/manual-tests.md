@@ -225,21 +225,62 @@ Use Show an Event Now repeatedly; it cycles through them in this order.
 
 ## Claude Code status
 
-Run these first: they check what the Linux tests cannot.
+Run these first: they check what the automated tests cannot. Pet art must be installed (the build script fetches it).
 
-- [ ] Preferences → Claude → Connect Claude Code: `~/.claude/settings.json` gets seven `winter-claude` hook entries, a `settings.json.winter-backup` appears next to it, and other hooks are still there. The status line says "Connected".
-- [ ] In Ghostty, start `claude` in a project and ask for a command that needs permission. A card appears at the top right with the command, Allow, Deny, Answer in Terminal and Open. Its title ends with "Ghostty" (if it says "Claude Code", the `TERM_PROGRAM` header did not arrive: tell the thread).
-- [ ] Does Ghostty show its own prompt while the card is up? Note yes or no. Allow on the card: the command runs. Answer in Terminal: the Ghostty prompt takes over and the card closes.
-- [ ] Answer a request in Ghostty while the card is up: the card closes within a second.
-- [ ] In the Claude desktop app's Code tab, trigger a permission request. The card title ends with "Claude app". Allow on the card: the app's own prompt goes away and the tool runs.
-- [ ] Control-Shift-Y allows and Control-Shift-N denies the newest card, from any app. With no card on screen, the keys reach the front app as usual.
-- [ ] When a session finishes: a small "Done" card with Claude's first line, a short sound, and the lights under the menu bar turn green and gold for a moment, then fade back over a few seconds (also with Christmas Lights off). The card stays until Dismiss or Open, or until you type in that session again.
-- [ ] While a permission request waits, the lights breathe amber slowly, and a number shows beside the ❄︎. While a question waits, they breathe blue. After an error, they turn red for a moment, then fade.
-- [ ] The cards are small and calm: a dark card, a coloured dot with "Needs your OK", "Waiting for you", "Done" or "Stopped on an error", the title, the text, and plain rounded buttons. Nothing on the card moves. Allow is the only filled button.
-- [ ] Open on a Ghostty card: the right Ghostty tab comes forward (macOS asks once for Automation permission). With two tabs in different folders, the right one wins.
-- [ ] Open on a Claude-app card: the Claude app comes forward.
-- [ ] ❄︎ menu → Claude Sessions lists each session with its state; clicking one opens it.
-- [ ] Pause Snow, then trigger a request: the card still appears.
-- [ ] Quit WinterIsComing while Claude Code runs: Claude Code shows its normal prompts and no errors block it.
+### Connecting
+
+- [ ] Preferences → Claude → Connect Claude Code: `~/.claude/settings.json` gets ten `winter-claude` hook entries (`grep -c winter-claude ~/.claude/settings.json` prints 10), a `settings.json.winter-backup` appears next to it, and other hooks are still there. The status line says "Connected".
+- [ ] With an older install's seven hook entries in `settings.json`, launch the app: it rewrites its own entries to the ten and leaves other hooks alone.
 - [ ] Disconnect Claude Code: the app's hook entries are gone from `settings.json`, other entries unchanged.
-- [ ] With Clawd on Desk installed and Claude Code connected, Clawd stands on the snow in the bottom-right corner of the main display, in a small pixel Santa cap with rosy cheeks. It looks crisp. Idle: plain eyes and a small bob. Working: reading glasses and a "..." bubble. A request or question waits: "> <" eyes and a "!" bubble. Done: heart eyes, two small hops and a heart bubble. Error: spiral eyes and an "x" bubble. Clawd on Desk does not need to be installed: the build script put the art inside the app. Preferences → Claude → the pet toggle hides it.
+- [ ] Quit WinterIsComing while Claude Code runs: Claude Code shows its normal prompts and no errors block it.
+
+### The pet
+
+- [ ] Clawd stands in the bottom-right corner in a Santa cap; the cap sits on its head in every animation, including the tilted frames.
+- [ ] The pet's feet meet the snow line as snow piles up and melts.
+- [ ] Preferences → Claude → Pet size: the pet grows and shrinks at once, and the tray moves with it.
+- [ ] Untick "Show the Claude pet": the pet goes; the tray stays, sitting on the bottom-right corner of the screen.
+- [ ] Reduce Motion on: the pet shows a still frame and nothing animates.
+- [ ] The pet and tray stay visible and answer clicks while snow is paused and on battery.
+- [ ] Memory with a pet loaded stays within about 8 MB of what it was without one (`footprint -p WinterIsComing | grep -i "phys_footprint"`, one working session, a minute).
+
+### The tray
+
+Live check with the installed app (`Scripts/bundle.sh --install`), in a terminal Claude Code session in a scratch folder:
+
+- [ ] Send a prompt that runs `sleep 20`: a working row appears above the pet reading "Running `sleep 20`"; Clawd types. The row's title is the chat or folder name only.
+- [ ] Let it finish: the row turns to a done row with Claude's last words; Clawd shows the magnifier three times, then idles; the lights flash green as before.
+- [ ] Click the pet: the tray folds. Working, done and failed rows hide, question and permission rows stay, and a badge on the pet counts all rows. Click the pet again: the tray unfolds and the badge goes.
+- [ ] With the tray folded, ask for something that needs permission: its row appears at once; Allow from the row works.
+- [ ] Start a long command and press Escape: the row goes away within a second.
+- [ ] Hover a done or question row: a ✕ takes the place of the status mark, "Reply" appears at the right of the title line (the title gets shorter to make room), and a chevron at the far right when there is more text. The row does not change height and nothing below it moves. Move away: they go.
+- [ ] Chevron: the row opens a box with everything Claude said, starting at the top; scroll it to the end. Chevron again closes it.
+- [ ] ✕: the row hides until that session's state changes. A permission row has no ✕.
+- [ ] Click a row's background: its session comes forward (Ghostty: the right tab, after macOS asks once for Automation permission; Claude app: the app).
+- [ ] Five or more sessions at once: the tray shows four rows and a "+N more" pill; clicking the pill scrolls one row. The rows that need you are on top and reachable.
+- [ ] Two sessions working at once, both printing tool steps for a minute: the rows hold their places; neither jumps above the other while only their working lines change.
+- [ ] Untick "Show the tray of sessions above the pet": the tray goes, the badge goes, and the pet still follows the sessions (types while one works). Tick it again: the rows come back without a sound for old rows.
+- [ ] Pause Snow from the menu: the pet and tray stay.
+
+### Replying and the keyboard
+
+- [ ] With a terminal in front, hover a done row, click Reply, type a sentence, press Enter, and keep typing: the reply is sent, and the keys after Enter land in the terminal without a click. Repeat, but press Escape instead of Enter: the reply box closes and the next keys land in the terminal.
+- [ ] Click in the rounded box around the reply field (not on the text): the field gets the cursor; the session does not open.
+- [ ] Reply on a row whose session is running tools, and type slowly for half a minute while its working line changes: the sentence stays whole and the cursor stays in the box.
+- [ ] Scroll the tray down (five or more rows), Reply on a lower row and type; meanwhile trigger a permission request in another session: the tray does not jump while you type. When the reply box closes (Enter or Escape), the permission row comes into view at the top.
+- [ ] Typing in a row's reply box never takes focus away from the app in front for good.
+
+### Clicks pass through
+
+- [ ] Hover the pet so it jumps, then click where its body was a moment ago (now empty): the tray still folds or unfolds. Every click inside the pet's small box counts, because the pet moves under the pointer.
+- [ ] Maximise a window under the corner. Click just outside the pet's box and just beside the "+N more" pill: each click reaches the window below.
+
+### Hosts and keys
+
+- [ ] In Ghostty, start `claude` in a project and ask for a command that needs permission. A row appears above the pet with the command, Allow, Deny and Answer in Terminal.
+- [ ] Allow on the row: the command runs. Answer in Terminal: the Ghostty prompt takes over and the row goes. Answer a request in Ghostty while the row is up: the row goes within a second.
+- [ ] In the Claude desktop app's Code tab, trigger a permission request: a row appears without Answer in Terminal. Allow on the row: the app's own prompt goes away and the tool runs.
+- [ ] Two requests open in one session: the row shows both, each with its own buttons, apart by a thin line. Answer one: the other stays with its buttons.
+- [ ] Control-Shift-Y allows and Control-Shift-N denies the newest request, from any app. With no request open, the keys reach the front app as usual.
+- [ ] While a permission request waits, the lights breathe amber slowly, and a number shows beside the ❄︎. While a question waits, they breathe blue. After an error, they turn red for a moment, then fade.
+- [ ] ❄︎ menu → Claude Sessions lists each session with its state; clicking one opens it.

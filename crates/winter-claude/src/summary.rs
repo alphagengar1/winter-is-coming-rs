@@ -5,8 +5,13 @@ use std::io::{Read, Seek, SeekFrom};
 
 /// Longest line a card shows (characters)
 pub const LINE_MAX: usize = 110;
-/// How much of the end of a transcript to read for the chat's name (bytes)
-const TITLE_TAIL: u64 = 1 << 20;
+/// How much of a transcript to read at a time for the chat's name, from the end (bytes)
+const TITLE_CHUNK: u64 = 256 << 10;
+/// The most of a transcript read for its name: Claude Code writes the name again every turn, so
+/// it is nearly always in the first chunk; this bounds a long transcript that has none (bytes)
+const TITLE_MAX_READ: u64 = 8 << 20;
+/// Chunks overlap by this much, so a title line cut by one chunk's edge is whole in the next
+const TITLE_OVERLAP: u64 = 8 << 10;
 
 /// The chat's name from its transcript: the name the user gave it, else the one Claude Code made up.
 /// `None` when the transcript has neither (or cannot be read).
@@ -16,11 +21,29 @@ pub fn chat_title(transcript_path: &str) -> Option<String> {
     }
     let mut f = File::open(transcript_path).ok()?;
     let len = f.metadata().ok()?.len();
-    let start = len.saturating_sub(TITLE_TAIL);
-    f.seek(SeekFrom::Start(start)).ok()?;
-    let mut buf = Vec::with_capacity((len - start) as usize);
-    f.read_to_end(&mut buf).ok()?;
-    title_in(&String::from_utf8_lossy(&buf))
+    title_from_end(&mut f, len, TITLE_CHUNK, TITLE_MAX_READ)
+}
+
+/// The name in the newest `chunk`-sized piece of `f` (of `len` bytes) that has one, reading back
+/// from the end, `max_read` bytes at most
+fn title_from_end(f: &mut (impl Read + Seek), len: u64, chunk: u64, max_read: u64) -> Option<String> {
+    let overlap = TITLE_OVERLAP.min(chunk / 2);
+    let mut end = len;
+    while end > 0 {
+        let start = end.saturating_sub(chunk);
+        f.seek(SeekFrom::Start(start)).ok()?;
+        let mut buf = vec![0u8; (end - start) as usize];
+        f.read_exact(&mut buf).ok()?;
+        if let Some(t) = title_in(&String::from_utf8_lossy(&buf)) {
+            return Some(t);
+        }
+        // Stop at the file's start, or once `max_read` bytes from the end were covered
+        if start == 0 || len - start >= max_read {
+            break;
+        }
+        end = start + overlap;
+    }
+    None
 }
 
 /// The latest custom title in transcript `text`, else the latest generated one
@@ -249,5 +272,37 @@ mod tests {
         assert_eq!(title_in(t).as_deref(), Some("Gym plan"));
         assert_eq!(title_in(r#"{"type":"ai-title","aiTitle":"Folder scan"}"#).as_deref(), Some("Folder scan"));
         assert_eq!(title_in("{}"), None);
+    }
+
+    #[test]
+    fn the_title_is_found_further_back_than_one_chunk() {
+        use std::io::Cursor;
+        let title = r#"{"type":"custom-title","customTitle":"Old name","sessionId":"s"}"#;
+        let filler = format!("{}\n", r#"{"type":"assistant","message":"lots of words here"}"#);
+        let mut text = format!("{title}\n");
+        for _ in 0..40 {
+            text.push_str(&filler);
+        }
+        let len = text.len() as u64;
+        // Small chunks (overlap = half a chunk, longer than the title line): the title sits many
+        // chunks back and is still found
+        assert_eq!(title_from_end(&mut Cursor::new(text.clone().into_bytes()), len, 160, len).as_deref(), Some("Old name"));
+        // ... but not beyond the read limit
+        assert_eq!(title_from_end(&mut Cursor::new(text.clone().into_bytes()), len, 160, 320), None);
+        // A newer name near the end wins
+        let renamed = format!("{text}{}\n", r#"{"type":"custom-title","customTitle":"New name","sessionId":"s"}"#);
+        let n = renamed.len() as u64;
+        assert_eq!(title_from_end(&mut Cursor::new(renamed.into_bytes()), n, 128, n).as_deref(), Some("New name"));
+    }
+
+    #[test]
+    fn a_title_cut_by_a_chunk_edge_is_still_read() {
+        use std::io::Cursor;
+        let title = r#"{"type":"ai-title","aiTitle":"Folder scan","sessionId":"s"}"#;
+        for pad in 0..80 {
+            let text = format!("{}\n{title}\n{}\n", "x".repeat(pad), "y".repeat(100));
+            let n = text.len() as u64;
+            assert_eq!(title_from_end(&mut Cursor::new(text.into_bytes()), n, 128, n).as_deref(), Some("Folder scan"), "pad {pad}");
+        }
     }
 }

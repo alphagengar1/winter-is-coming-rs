@@ -153,28 +153,16 @@ pub fn hat() -> Canvas {
     c
 }
 
-/// Side of one pixel of the Santa cap and the bubbles (pt): the same as one unit of the Claude pet
-/// (see `pet::PT_PER_UNIT`), so they line up with its pixels
+/// Side of one pixel of the Santa cap (pt)
 pub const PIX: f64 = 3.0;
-/// Size of the Santa cap texture (pt): 13 x 7 pixels, the bottom centre on the pet's head
+/// Size of the Santa cap texture (pt): 13 x 7 pixels, the bottom centre sits on the head of the corner pet, which the app draws
 pub const SANTA_CAP: (f64, f64) = (13.0 * PIX, 7.0 * PIX);
-/// Side of one pixel of the speech bubbles (pt): finer than the pet, so the marks can be small
-pub const BUBBLE_PIX: f64 = 2.0;
-/// Size of a status speech bubble (pt), 11 x 10 pixels; its tail is at the bottom left
-pub const BUBBLE: (f64, f64) = (11.0 * BUBBLE_PIX, 10.0 * BUBBLE_PIX);
-/// Size of a blush mark on the pet's cheek (pt): one pet pixel
-pub const BLUSH: (f64, f64) = (PIX, PIX);
-
 /// Warm palette in the spirit of Claude's own colours: clay orange, warm cream and a warm ink.
 /// Original art; no shapes are taken from any Anthropic logo or mascot.
-const CLAY: Rgba = Rgba::rgb(0.85, 0.47, 0.34);
 const SANTA_RED: Rgba = Rgba::rgb(0.89, 0.25, 0.27);
 const SANTA_RED_SHADE: Rgba = Rgba::rgb(0.72, 0.16, 0.2);
-const HEART: Rgba = Rgba::rgb(0.93, 0.3, 0.42);
-const BUBBLE_LINE: Rgba = Rgba::rgb(0.55, 0.5, 0.47);
 const SNOW_CREAM: Rgba = Rgba::rgb(0.98, 0.96, 0.92);
 const SNOW_CREAM_SHADE: Rgba = Rgba::rgb(0.88, 0.85, 0.80);
-const BRICK: Rgba = Rgba::rgb(0.80, 0.30, 0.26);
 
 /// Paint a pixel grid: `rows[0]` is the top row; each char picks a colour from `palette`, '.' is
 /// empty
@@ -195,8 +183,8 @@ fn pixels_at(c: &mut Canvas, rows: &[&str], pix: f64, palette: &[(char, Rgba)]) 
     }
 }
 
-/// A pixel Santa cap (13 x 7 pixels) for the Claude pet: a small round cap whose tip flops to the
-/// right into a fluffy pompom, a shaded side, and a soft white brim as wide as the pet's head
+/// A pixel Santa cap (13 x 7 pixels) for the corner pet (drawn by the app): a small round cap whose tip flops to the
+/// right into a fluffy pompom, a shaded side, and a soft white brim as wide as its head
 pub fn santa_cap() -> Canvas {
     let mut c = canvas(SANTA_CAP.0, SANTA_CAP.1);
     #[rustfmt::skip]
@@ -214,56 +202,6 @@ pub fn santa_cap() -> Canvas {
         &rows,
         &[('r', SANTA_RED), ('d', SANTA_RED_SHADE), ('p', SNOW_CREAM), ('q', SNOW_CREAM_SHADE), ('w', SNOW_CREAM), ('s', SNOW_CREAM_SHADE)],
     );
-    c
-}
-
-/// A rosy cheek (one pet pixel), drawn with some see-through so the body shows
-pub fn blush() -> Canvas {
-    let mut c = canvas(BLUSH.0, BLUSH.1);
-    c.fill(&RoundRect { x: 0.0, y: 0.0, w: BLUSH.0, h: BLUSH.1, r: 0.0 }, Rgba(0.98, 0.42, 0.55, 0.9));
-    c
-}
-
-/// What a status speech bubble says
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BubbleMark {
-    /// A permission request or a question waits
-    Alert,
-    /// A session is done
-    Done,
-    /// A session stopped with an error
-    Error,
-    /// Claude is working
-    Busy,
-}
-
-/// A small round speech bubble (11 x 10 pixels) with a soft outline and a tail at the bottom left
-/// that points at the pet. Marks: a heart when done, "!" when something waits, "x" on an error,
-/// three dots while working. In its own colours (not tinted).
-pub fn bubble(mark: BubbleMark) -> Canvas {
-    let mut c = canvas(BUBBLE.0, BUBBLE.1);
-    let ink = match mark {
-        BubbleMark::Alert => CLAY,
-        BubbleMark::Done => HEART,
-        BubbleMark::Error => BRICK,
-        BubbleMark::Busy => Rgba::rgb(0.55, 0.52, 0.5),
-    };
-    #[rustfmt::skip]
-    let inside: [&str; 5] = match mark {
-        BubbleMark::Done => ["wmmwmmw", "mmmmmmm", "wmmmmmw", "wwmmmww", "wwwmwww"],
-        BubbleMark::Alert => ["wwwmwww", "wwwmwww", "wwwmwww", "wwwwwww", "wwwmwww"],
-        BubbleMark::Error => ["wmwwwmw", "wwmwmww", "wwwmwww", "wwmwmww", "wmwwwmw"],
-        BubbleMark::Busy => ["wwwwwww", "wwwwwww", "mwwmwwm", "wwwwwww", "wwwwwww"],
-    };
-    let mut rows: Vec<String> = vec!["..ooooooo..".into(), ".owwwwwwwo.".into()];
-    for r in inside {
-        rows.push(format!("ow{r}wo"));
-    }
-    rows.push(".owwwwwwwo.".into());
-    rows.push(".owooooooo.".into());
-    rows.push(".oo........".into());
-    let rows: Vec<&str> = rows.iter().map(|r| r.as_str()).collect();
-    pixels_at(&mut c, &rows, BUBBLE_PIX, &[('w', SNOW_CREAM), ('o', BUBBLE_LINE), ('m', ink)]);
     c
 }
 
