@@ -117,7 +117,8 @@ fn the_number_in_the_air_settles_near_the_target() {
     w.run(40.0);
     let (mut count, mut target, mut steps) = (0.0, 0.0, 0.0);
     let (mut least, mut most) = (f64::MAX, 0.0f64);
-    w.run_each(240.0, |w| {
+    // Twenty minutes: long enough for the weather's slow swell to come and go a few times
+    w.run_each(1200.0, |w| {
         count += w.flakes.count() as f64;
         target += w.target();
         steps += 1.0;
@@ -127,8 +128,10 @@ fn the_number_in_the_air_settles_near_the_target() {
     let (count, target) = (count / steps, target / steps);
     println!("in the air {count:.0}, wanted {target:.0} (between {least:.0} and {most:.0})");
     assert!((count - target).abs() < 0.2 * target, "{count:.0} leaves in the air, the weather wants {target:.0}");
-    // The middle setting on this screen: 60 to 110 leaves, far fewer than snow
-    assert!(least >= 55.0 && most <= 115.0, "the weather wants between {least:.0} and {most:.0} leaves");
+    // The middle setting on this screen: 60 to 110 leaves on average, with the weather's slow
+    // swell taking it a little under or over for a while. Far fewer than snow.
+    assert!((60.0..=110.0).contains(&target), "the weather wants {target:.0} leaves on average");
+    assert!(least >= 45.0 && most <= 150.0, "the weather wants between {least:.0} and {most:.0} leaves");
     let snow = WeatherParams::preset(SnowPreset::Gentle).density;
     assert!(spec().weather.unwrap().density < 0.4 * snow);
 }
@@ -322,4 +325,20 @@ fn sheet_of_the_pictures() {
     let pile = look.pile.unwrap();
     sheet(&dir, "autumn-dark", &keep, &pile.dark[..pile.tints as usize], [24, 27, 36]);
     sheet(&dir, "autumn-light", &keep, &pile.light[..pile.tints as usize], [226, 230, 236]);
+}
+
+/// For the notes: what drawing the pictures costs, and what asking again costs.
+/// `cargo test --release -p winter-seasons --test autumn cost -- --nocapture --ignored`
+#[test]
+#[ignore = "a measurement, not a check"]
+fn cost_of_the_look() {
+    let mut sink = RecordingSink::default();
+    let start = std::time::Instant::now();
+    look(&mut sink);
+    let first = start.elapsed();
+    let start = std::time::Instant::now();
+    for _ in 0..1000 {
+        look(&mut sink);
+    }
+    println!("first call (draws the pictures) {first:?}; each call after it {:?}", start.elapsed() / 1000);
 }

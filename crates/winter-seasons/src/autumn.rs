@@ -22,10 +22,10 @@ use winter_render::SpriteSink;
 static LEAVES: [PieceSpec; 3] = [
     // The small pointed leaf: the most common, the lightest, the quickest to flutter
     PieceSpec {
-        // Share of the mix: a little under half of all leaves
-        weight: 0.44,
-        // Half its length on screen, far to near: 9 to 14 pixels long
-        radius: [4.4, 7.2],
+        // Share of the mix: a little over a third of all leaves
+        weight: 0.36,
+        // Half its length on screen, far to near: 10 to 16 pixels long
+        radius: [5.0, 8.0],
         // Far leaves are a little see-through, so near ones stand out from them
         alpha: [0.80, 0.98],
         // Sinking speed with nothing holding it up, far to near. It really falls at about three
@@ -48,9 +48,9 @@ static LEAVES: [PieceSpec; 3] = [
     },
     // The maple leaf: the biggest, it glides widest and hangs longest
     PieceSpec {
-        weight: 0.30,
-        // 11 to 18 pixels across
-        radius: [5.4, 9.0],
+        weight: 0.34,
+        // 12 to 18 pixels across
+        radius: [6.0, 9.0],
         alpha: [0.82, 0.98],
         // A broad leaf sinks slowest
         terminal: [55.0, 82.0],
@@ -69,9 +69,9 @@ static LEAVES: [PieceSpec; 3] = [
     },
     // The oak leaf: between the two
     PieceSpec {
-        weight: 0.26,
-        // 10 to 17 pixels long
-        radius: [5.0, 8.4],
+        weight: 0.30,
+        // 11 to 18 pixels long
+        radius: [5.6, 8.8],
         alpha: [0.80, 0.98],
         terminal: [58.0, 88.0],
         response: 2.9,
@@ -89,23 +89,26 @@ static FALL: FallSpec = FallSpec {
     pieces: &LEAVES,
     // A leaf that reaches a surface joins the heap there
     landing: Landing::Pile,
-    // How much heap one leaf adds. At 3 a landed leaf adds about one leaf's worth to the heap that
-    // is drawn, so heaps grow at the pace the leaves arrive.
-    area: 3.0,
-    // Three in ten of the far leaves pass in front of windows instead of landing on them
-    front: 0.3,
+    // How much heap one leaf adds. At 4 a landed leaf adds a little more than one leaf's worth to
+    // the heap that is drawn, so heaps grow at about the pace the leaves arrive: a first layer on
+    // a window in a minute or two, a full heap in about ten.
+    area: 4.0,
+    // Half of the far leaves pass in front of windows instead of landing on them. That is twice
+    // the share snow has: leaves are few, and without this the air below a window's top is empty.
+    front: 0.5,
 };
 
 pub static SPEC: SeasonSpec = SeasonSpec {
     season: Season::Autumn,
     fall: Some(&FALL),
-    // In order: about 85 leaves in the air on a 1440 x 900 screen (a quarter of gentle snow);
+    // In order: about 100 leaves in the air over a bare 1440 x 900 screen, a third of gentle snow
+    // (with a couple of windows open, 60 to 70: what lands on a window leaves the air early);
     // the fall speeds above as written; a steady breeze of 24 px/s; swirls of 24 px/s that push
     // neighbouring leaves different ways; gusts of up to 46 px/s that sweep across now and then;
     // and how much each landing adds to a heap.
-    weather: Some(WeatherParams::new(100.0, 1.0, 24.0, 24.0, 46.0, 1.0)),
-    // Leaves heap lower than a snowdrift: 11 points on a window, 24 on the ground
-    pile_height: 0.7,
+    weather: Some(WeatherParams::new(120.0, 1.0, 24.0, 24.0, 46.0, 1.0)),
+    // Leaves heap a little lower than a snowdrift: 14 points on a window, 30 on the ground
+    pile_height: 0.9,
     lights: LightMode::Harvest,
     fireflies: false,
 };
@@ -134,8 +137,8 @@ fn falling(first: u16, flip: f32, dark: [[u8; 3]; 8], light: [[u8; 3]; 8]) -> Pi
 }
 
 /// The pictures and how they are drawn. The pictures are drawn once for the whole run of the app
-/// (about 3 thousandths of a second in a release build) and kept; asking again only looks six
-/// names up in the atlas.
+/// (measured: 8 thousandths of a second in a release build, once, when autumn first shows) and
+/// kept, 8 KB of them; asking again only looks six names up in the atlas (a ten-millionth of a second).
 pub fn look(sink: &mut dyn SpriteSink) -> Option<SeasonLook> {
     let art = ART.get_or_init(Art::draw);
     let air = register(sink, &art.air);
@@ -156,18 +159,19 @@ pub fn look(sink: &mut dyn SpriteSink) -> Option<SeasonLook> {
         pile: Some(PileLook {
             slots: [nth(heap, 0), nth(heap, 1), nth(heap, 2), nth(heap, 0)],
             variants: 3,
-            // A lying leaf is 13 points long
-            piece: 13.0,
-            // and a little over half as high as it is long: it lies flat, seen from the side
-            squash: 0.58,
-            // Nine places in ten hold a leaf; the rest are gaps that show the litter underneath
-            cover: 0.9,
+            // A lying leaf is 15 points long
+            piece: 15.0,
+            // and half as high as it is long: it lies flat, seen from the side. Flat leaves also
+            // stack: a window's heap is three leaves deep, not one.
+            squash: 0.5,
+            // Nearly every place holds a leaf; the few gaps show the litter underneath
+            cover: 0.95,
             tints: 8,
             dark: HEAP_DARK,
             light: HEAP_LIGHT,
             // Dark brown litter between the leaves, nearly solid
-            bed_dark: [50, 30, 18, 235],
-            bed_light: [86, 52, 28, 235],
+            bed_dark: [78, 46, 24, 240],
+            bed_light: [92, 56, 30, 240],
         }),
     })
 }
@@ -232,14 +236,16 @@ fn outline(right: &[(f64, f64)]) -> Path {
 
 /// Paint one leaf: the blade pale grey, its right half a shade darker (as if folded along the
 /// middle), the veins darker again, and the stem. `veins` are drawn as lines; the first is the
-/// middle one and is thicker.
-fn paint(px: u32, blade: &Path, veins: &[&[(f64, f64)]], stem: &[(f64, f64)]) -> Canvas {
+/// middle one and is thicker. A leaf for a heap (`fine` off) gets a stronger fold, because in a
+/// heap that fold is what tells one small leaf from the next.
+fn paint(px: u32, fine: bool, blade: &Path, veins: &[&[(f64, f64)]], stem: &[(f64, f64)]) -> Canvas {
     let mut cv = Canvas::new(UNIT, UNIT, px as f64 / UNIT);
     // The stem first, so the blade sits over its top end
     cv.line(stem, Rgba::gray(0.60, 1.0), 1.5);
     cv.fill(blade, Rgba::gray(0.98, 1.0));
     cv.clip(blade);
-    cv.fill(&RoundRect { x: UNIT / 2.0, y: 0.0, w: UNIT / 2.0, h: UNIT, r: 0.0 }, Rgba::gray(0.0, 0.13));
+    let fold = if fine { 0.13 } else { 0.24 };
+    cv.fill(&RoundRect { x: UNIT / 2.0, y: 0.0, w: UNIT / 2.0, h: UNIT, r: 0.0 }, Rgba::gray(0.0, fold));
     for (i, vein) in veins.iter().enumerate() {
         let (width, dark) = if i == 0 { (1.3, 0.34) } else { (0.9, 0.22) };
         cv.line(vein, Rgba::gray(0.0, dark), width);
@@ -248,12 +254,28 @@ fn paint(px: u32, blade: &Path, veins: &[&[(f64, f64)]], stem: &[(f64, f64)]) ->
     cv
 }
 
+/// How much wider than life a long leaf is drawn for a heap. A heap turns its leaves every way and
+/// then flattens them, and a slim leaf standing on end leaves a gap beside it that shows as a dark
+/// stripe; a fuller leaf closes the gap.
+const HEAP_WIDER: f64 = 1.4;
+
 /// A pointed oval leaf with a middle vein and side veins, like a beech's
 fn oval(px: u32, fine: bool) -> Canvas {
+    let wide = if fine { 1.0 } else { HEAP_WIDER };
+    // The right side, tip to base, as three curves: (control point, end point)
+    let right = [((14.0, 20.0), (16.8, 16.6)), ((19.6, 13.0), (18.0, 9.2)), ((16.4, 5.0), (12.0, 4.6))];
+    let stretch = |p: (f64, f64)| (12.0 + (p.0 - 12.0) * wide, p.1);
     let mut blade = Path::new();
     blade.move_to(12.0, 22.8);
-    blade.quad_to(14.0, 20.0, 16.8, 16.6).quad_to(19.6, 13.0, 18.0, 9.2).quad_to(16.4, 5.0, 12.0, 4.6);
-    blade.quad_to(7.6, 5.0, 6.0, 9.2).quad_to(4.4, 13.0, 7.2, 16.6).quad_to(10.0, 20.0, 12.0, 22.8);
+    for (c, e) in right.map(|(c, e)| (stretch(c), stretch(e))) {
+        blade.quad_to(c.0, c.1, e.0, e.1);
+    }
+    // Back up the left side: the same curves mirrored, base to tip
+    let ends = [(12.0, 22.8), right[0].1, right[1].1];
+    for i in (0..3).rev() {
+        let (c, e) = (across(stretch(right[i].0)), across(stretch(ends[i])));
+        blade.quad_to(c.0, c.1, e.0, e.1);
+    }
     let mid = [(12.0, 5.2), (12.0, 21.6)];
     let mut veins: Vec<Vec<(f64, f64)>> = vec![mid.to_vec()];
     if fine {
@@ -265,7 +287,7 @@ fn oval(px: u32, fine: bool) -> Canvas {
         }
     }
     let veins: Vec<&[(f64, f64)]> = veins.iter().map(Vec::as_slice).collect();
-    paint(px, &blade, &veins, &[(12.0, 5.6), (12.1, 1.2)])
+    paint(px, fine, &blade, &veins, &[(12.0, 5.6), (12.1, 1.2)])
 }
 
 /// A maple leaf: five pointed parts with teeth, and a vein to each point
@@ -297,7 +319,7 @@ fn maple(px: u32, fine: bool) -> Canvas {
         }
     }
     let veins: Vec<&[(f64, f64)]> = veins.iter().map(Vec::as_slice).collect();
-    paint(px, &blade, &veins, &[(12.0, 8.0), (12.2, 4.6), (12.9, 1.5)])
+    paint(px, fine, &blade, &veins, &[(12.0, 8.0), (12.2, 4.6), (12.9, 1.5)])
 }
 
 /// An oak leaf: long, widest above the middle, with round lobes that do not line up left and right
@@ -306,10 +328,12 @@ fn oak(px: u32, fine: bool) -> Canvas {
     const LENGTH: f64 = 18.2;
     /// Lobes down one side
     const LOBES: f64 = 2.7;
+    // A leaf for a heap is drawn wider (see `HEAP_WIDER`), as far as its circle allows
+    let widest = if fine { 8.6 } else { 10.3 };
     // Half the leaf's width at `t` (0 at the base, 1 at the tip): a smooth shape, widest at six
     // tenths of the way up, pinched in between the lobes. `shift` moves the lobes along one side.
     let half_width = |t: f64, shift: f64| {
-        let smooth = 8.6 * (std::f64::consts::PI * t.powf(1.25)).sin().max(0.0).powf(0.7);
+        let smooth = widest * (std::f64::consts::PI * t.powf(1.25)).sin().max(0.0).powf(0.7);
         let lobes = 0.66 + 0.34 * (std::f64::consts::TAU * LOBES * t + shift).cos();
         smooth * lobes
     };
@@ -341,5 +365,5 @@ fn oak(px: u32, fine: bool) -> Canvas {
         }
     }
     let veins: Vec<&[(f64, f64)]> = veins.iter().map(Vec::as_slice).collect();
-    paint(px, &blade, &veins, &[(12.0, BASE + 0.8), (11.9, 1.3)])
+    paint(px, fine, &blade, &veins, &[(12.0, BASE + 0.8), (11.9, 1.3)])
 }
