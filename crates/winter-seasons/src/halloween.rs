@@ -1,10 +1,9 @@
 //! Halloween: autumn's leaves in a darker palette, and now and then a small bat.
 //!
 //! Source. Built on the finished autumn season (`autumn.rs`): its three leaves, their pictures, their
-//! motion numbers and its heaps are reused as they are; only the colours change. Autumn's motion is
-//! ported from the Windhawk mod "Desktop Weather" (github.com/ramensoftware/windhawk-mods), MIT
-//! licence by that repository's rule: Copyright (c) mikybuilds (Windhawk Desktop Weather mod). No
-//! open source with bat flight was found, so the bat uses the leaf model too. The bat is drawn here.
+//! motion numbers and its heaps are reused as they are; only the colours change. Autumn was written
+//! for this app and is not taken from another project. No open source with bat flight was found, so
+//! the bat uses the leaf model too. The bat is drawn here.
 //!
 //! Atlas: autumn's six leaf pictures (shared, nothing extra when autumn has shown) and one bat of
 //! 20 x 20, 400 pixels.
