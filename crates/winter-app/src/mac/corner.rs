@@ -336,8 +336,9 @@ fn badge_rect(corner: (f64, f64), cap: Option<Rect>, px: f64, w_px: usize) -> Re
 }
 
 /// What the pet panel must hold, in cell points: the body over all frames, the hat on every head
-/// (none with no hat) and the badge at its widest (`badge`), grown out to whole points. Its bottom edge is the feet
-/// (the bottom of `bbox`). Rows without frames (the sideways runs are not loaded) are skipped.
+/// (none with no hat) and the badge at its widest (`badge`), grown out to whole points. Its
+/// bottom edge is the feet (the bottom of `bbox`). Rows without frames (the sideways runs are not
+/// loaded) are skipped.
 fn content_rect(
     bbox: (f32, f32, f32, f32),
     heads: &[Vec<Option<(f32, f32)>>],
@@ -2373,15 +2374,18 @@ fn sample_row(kind: RowKind, title: &str, body: &str) -> Row {
 /// `<prefix>-tray-many.png`, `<prefix>-gauge-*.png` and `<prefix>-limits*.png`. No server, no
 /// sessions, no stored settings, no limit files. `hat` picks what the pet wears: None for the
 /// Santa cap (as the app starts), `"none"` for no hat, `"tall"` for a made-up test hat of another
-/// size and place (see [`test_hat`]).
+/// size and place (see [`test_hat`]), `"swap"` for the Santa cap again after trying the test hat
+/// and no hat on the pet while it shows (its pictures must match the ones with no `hat`). Each
+/// hat is put on while the pet shows, the way the app swaps hats.
 pub fn snapshot(mtm: MainThreadMarker, prefix: &str, hat: Option<&str>) -> i32 {
     use winter_claude::tray::RowRequest;
-    let hat = match hat {
-        None => None,
-        Some("none") => Some(None),
-        Some("tall") => Some(Some(test_hat())),
+    let hats: Vec<Option<petart::HatImage>> = match hat {
+        None => vec![],
+        Some("none") => vec![None],
+        Some("tall") => vec![Some(test_hat())],
+        Some("swap") => vec![Some(test_hat()), None, Some(petart::santa_hat())],
         Some(other) => {
-            eprintln!("--hat takes none or tall, not {other}");
+            eprintln!("--hat takes none, tall or swap, not {other}");
             return 2;
         }
     };
@@ -2397,10 +2401,10 @@ pub fn snapshot(mtm: MainThreadMarker, prefix: &str, hat: Option<&str>) -> i32 {
     match info.and_then(petart::load) {
         Some(art) => {
             c.set_art(Some(art), 96.0);
-            if let Some(hat) = hat {
+            c.pet_on = true;
+            for hat in hats {
                 c.set_hat(hat);
             }
-            c.pet_on = true;
             let anims = [
                 ("idle", Anim::Idle),
                 ("working", Anim::Working),
@@ -2635,9 +2639,15 @@ mod tests {
 
     #[test]
     fn another_hat_sits_by_its_own_numbers() {
+        // The test hat of `--hat tall` carries these numbers
+        let hat = test_hat();
+        assert_eq!(HatFit { size: hat.size, sit: hat.sit, dx: hat.dx }, TALL_FIT);
         // 27 x 36 pt, 6 pt over the head, 3 pt right of the head's centre
         let r = cap_rect((0.5, 0.25), 96.0, TALL_FIT);
         assert_eq!(r, Rect { x: 48.0 - 13.5 + 3.0, y: 26.0 + 6.0 - 36.0, w: 27.0, h: 36.0 });
+        // A shift to the left
+        let r = cap_rect((0.5, 0.25), 96.0, HatFit { dx: -3.0, ..TALL_FIT });
+        assert_eq!(r.x, 48.0 - 13.5 - 3.0);
         // Twice the size: everything doubles
         let r = cap_rect((0.5, 0.25), 192.0, TALL_FIT);
         assert_eq!(r, Rect { x: 96.0 - 27.0 + 6.0, y: 52.0 + 12.0 - 72.0, w: 54.0, h: 72.0 });

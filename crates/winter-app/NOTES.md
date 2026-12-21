@@ -101,8 +101,10 @@ grows the panel upward, no hat shrinks it to the bare pet, and the feet stay whe
 
 `--corner-snapshot PREFIX --hat none` draws the corner pictures with no hat, and `--hat tall` with a
 made-up top hat of 9 x 12 art pixels, 2 pixels into the head and 1 pixel to the right, to check the
-layout with a hat that is not the Santa cap. Without `--hat` the pictures are the Santa cap's, as
-before hats could change.
+layout with a hat that is not the Santa cap. `--hat swap` puts on the test hat, then no hat, then
+the Santa cap again, so its pictures must be the same files as a run without `--hat`. In all three
+the hats are put on while the pet shows, the way the app swaps them. Without `--hat` the pictures
+are the Santa cap's, as before hats could change.
 
 ### Limits
 
