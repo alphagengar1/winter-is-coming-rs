@@ -1,8 +1,9 @@
 #!/bin/zsh
 # Build WinterIsComing.app (menu bar app, no Dock icon) from the Rust workspace.
 # As an app it has its own identity, so the Accessibility permission for Dock snow attaches to it
-# instead of to your terminal. The signature is ad hoc: macOS may ask for the permission again
-# after a rebuild.
+# instead of to your terminal. Run Scripts/signing-cert.sh once and the app gets one fixed
+# signature, so the permission stays across rebuilds; without it the signature is ad hoc and macOS
+# asks for the permission again after each rebuild.
 # zsh Scripts/bundle.sh --install also copies it to /Applications, replacing an older copy.
 set -e
 cd "$(dirname "$0")/.."
@@ -67,7 +68,16 @@ if [[ -s "$PET/spritesheet.webp" && -s "$PET/pet.json" ]] && mkdir -p "$APP/Cont
 else
     echo "No pet art: the Claude pet stays hidden"
 fi
-codesign --force --sign - "$APP"
+# One fixed signature when Scripts/signing-cert.sh has made its certificate: macOS then sees every
+# rebuild as the same app and keeps the Accessibility permission. Otherwise ad hoc.
+SIGN_ID="WinterIsComing Local Signing"
+if security find-identity -p codesigning 2>/dev/null | grep -q "\"$SIGN_ID\"" \
+    && codesign --force --sign "$SIGN_ID" "$APP"; then
+    :
+else
+    codesign --force --sign - "$APP"
+    echo "Signed ad hoc: macOS will ask for Accessibility again after each rebuild (see Scripts/signing-cert.sh)"
+fi
 if [[ "$1" == "--install" ]]; then
     # A real copy, not a symlink: Launch at login and Finder treat a linked app as the folder it points to
     pkill -x WinterIsComing 2>/dev/null || true
