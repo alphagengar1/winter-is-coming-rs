@@ -33,7 +33,7 @@ use winter_render::SpriteSink;
 
 /// The three pieces. A piece's place in this list is its kind, and `look` gives the pictures in the
 /// same order.
-static PETALS: [PieceSpec; 3] = [
+pub(crate) const PETALS: [PieceSpec; 3] = [
     // The notched petal: the most common, the lightest
     PieceSpec {
         // Share of the mix: half of everything that falls
@@ -197,13 +197,18 @@ const HEAP_PX: u32 = 14;
 const UNIT: f64 = 24.0;
 const MID: f64 = UNIT / 2.0;
 
-struct Art {
+pub(crate) struct Art {
     /// Notched, round, blossom: the order of `PETALS`
-    air: [Picture; 3],
-    heap: [Picture; 3],
+    pub(crate) air: [Picture; 3],
+    pub(crate) heap: [Picture; 3],
 }
 
 static ART: OnceLock<Art> = OnceLock::new();
+
+/// The pictures, drawn on first use and kept; the holiday looks built on this season share them
+pub(crate) fn art() -> &'static Art {
+    ART.get_or_init(Art::draw)
+}
 
 impl Art {
     fn draw() -> Art {

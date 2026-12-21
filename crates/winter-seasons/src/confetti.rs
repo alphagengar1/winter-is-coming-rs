@@ -36,7 +36,7 @@ const WOBBLE: [f64; 2] = [3.0, 6.6];
 
 /// The four pieces. A piece's place in this list is its kind, and `look` gives the pictures in the
 /// same order.
-static PIECES: [PieceSpec; 4] = [
+pub(crate) const PIECES: [PieceSpec; 4] = [
     // The rectangle: the classic piece, the most common
     PieceSpec {
         // Share of the mix: a little over two fifths
@@ -225,13 +225,18 @@ const HEAP_PX: u32 = 16;
 const UNIT: f64 = 24.0;
 const MID: f64 = UNIT / 2.0;
 
-struct Art {
+pub(crate) struct Art {
     /// Rectangle, square, dot, streamer: the order of `PIECES`
-    air: [Picture; 4],
-    heap: [Picture; 4],
+    pub(crate) air: [Picture; 4],
+    pub(crate) heap: [Picture; 4],
 }
 
 static ART: OnceLock<Art> = OnceLock::new();
+
+/// The pictures, drawn on first use and kept; the holiday looks built on this season share them
+pub(crate) fn art() -> &'static Art {
+    ART.get_or_init(Art::draw)
+}
 
 impl Art {
     fn draw() -> Art {

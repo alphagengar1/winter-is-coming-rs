@@ -19,7 +19,7 @@ use winter_render::SpriteSink;
 
 /// The three leaves. A leaf's place in this list is its kind, and `look` gives the pictures in the
 /// same order.
-static LEAVES: [PieceSpec; 3] = [
+pub(crate) const LEAVES: [PieceSpec; 3] = [
     // The small pointed leaf: the most common, the lightest, the quickest to flutter
     PieceSpec {
         // Share of the mix: a little over a third of all leaves
@@ -193,13 +193,18 @@ const HEAP_PX: u32 = 16;
 /// circle that touches the square's sides (a heap turns leaves every way and would cut the corners)
 const UNIT: f64 = 24.0;
 
-struct Art {
+pub(crate) struct Art {
     /// Oval, maple, oak: the order of `LEAVES`
-    air: [Picture; 3],
-    heap: [Picture; 3],
+    pub(crate) air: [Picture; 3],
+    pub(crate) heap: [Picture; 3],
 }
 
 static ART: OnceLock<Art> = OnceLock::new();
+
+/// The pictures, drawn on first use and kept; the holiday looks built on this season share them
+pub(crate) fn art() -> &'static Art {
+    ART.get_or_init(Art::draw)
+}
 
 impl Art {
     fn draw() -> Art {
