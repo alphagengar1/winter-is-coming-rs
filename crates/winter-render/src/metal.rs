@@ -692,3 +692,55 @@ impl DisplayRenderer {
         Some(cb)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use winter_core::DisplayInfo;
+
+    /// A pile that lies still is only redrawn when something marks the frame dirty. A change of
+    /// fill (pieces to snow at a switch to winter, snow to pieces, one look to another) must do
+    /// that, or the pile would keep its old fill until something next lands on it.
+    #[test]
+    fn a_changed_pile_look_marks_the_frame_dirty() {
+        let Ok(mut gpu) = Gpu::new() else { return };
+        let view = Rect::new(0.0, 0.0, 200.0, 100.0);
+        let mut sm = SurfaceManager::new(&[DisplayInfo::new(1, view)], 5);
+        let field = &mut sm.ground_mut(0).field;
+        for c in 0..field.count() {
+            field.add_height(c, 6.0);
+        }
+        let leaves = PileLook {
+            slots: [0; 4],
+            variants: 1,
+            piece: 12.0,
+            squash: 0.6,
+            cover: 0.85,
+            tints: 1,
+            dark: [[200, 90, 30]; 8],
+            light: [[160, 70, 20]; 8],
+            bed_dark: [60, 40, 20, 255],
+            bed_light: [60, 40, 20, 255],
+        };
+        let petals = PileLook { piece: 8.0, ..leaves };
+        let mut r = DisplayRenderer::new(&gpu, view, 1.0);
+        // One frame's pile call, starting from "everything is shown": does it ask for a redraw?
+        let mut asks_redraw = |look: Option<&PileLook>| {
+            r.dirty = false;
+            let mut f = r.begin(&mut gpu);
+            match look {
+                Some(look) => f.piles_as(&sm, false, look),
+                None => f.piles(&sm, false),
+            }
+            assert_eq!(f.r.piles.instances().len(), 1, "the ground's pile is planned");
+            f.r.dirty
+        };
+        assert!(asks_redraw(None), "a new pile");
+        assert!(!asks_redraw(None), "snow that lies still needs no redraw");
+        assert!(asks_redraw(Some(&leaves)), "snow to pieces");
+        assert!(!asks_redraw(Some(&leaves)), "the same look again");
+        assert!(asks_redraw(Some(&petals)), "one look to another");
+        assert!(asks_redraw(None), "pieces back to snow");
+        assert!(!asks_redraw(None));
+    }
+}

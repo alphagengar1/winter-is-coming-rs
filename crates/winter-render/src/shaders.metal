@@ -202,6 +202,9 @@ static float4 pile_pieces(PileOut in, const device uchar4* data, constant ViewU&
     float3 here = pile_row(data, in.offset, in.texels, p.x / col_w);
     float above = p.y + here.y;                 // above the surface right here (it dips in a rounded corner)
     float bottom = clamp(above + 0.5, 0.0, 1.0);
+    // Under the surface, and where a window in front covers the pile, nothing shows (the last line
+    // multiplies by these two): stop before the work
+    if (bottom * here.z <= 0.0) return float4(0.0);
     float len = look.piece;
     float lie = len * look.squash;              // height of a piece lying down
     float pitch = lie * ROW_PITCH;

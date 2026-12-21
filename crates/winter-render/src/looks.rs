@@ -75,10 +75,12 @@ impl PieceLook {
         table[(tint % n) as usize]
     }
 
-    /// The atlas slot of picture `variant` (the last picture for anything past the end)
+    /// The atlas slot of picture `variant` (the last picture for anything past the end). When the
+    /// season's pictures did not fit in the atlas (`first` is [`crate::NO_SLOT`]) the answer stays
+    /// `NO_SLOT` for every variant, and the batch skips the piece.
     #[inline(always)]
     pub fn slot(&self, variant: u8) -> u16 {
-        self.first + variant.min(self.variants.max(1) - 1) as u16
+        self.first.saturating_add(variant.min(self.variants.max(1) - 1) as u16)
     }
 }
 

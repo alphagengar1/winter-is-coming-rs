@@ -6,7 +6,7 @@ use std::f64::consts::PI;
 use winter_core::{Flake, Grain, PowderSystem, Rect};
 use winter_render::looks::PileUniforms;
 use winter_render::particles::{push_flakes, push_loose, push_pieces, push_powder, SnowTint};
-use winter_render::{builtin, flags, layer, PieceLook, PileLook, RecordingSink, SeasonLook, SlotRect, Sprite};
+use winter_render::{builtin, flags, layer, PieceLook, PileLook, RecordingSink, SeasonLook, SlotRect, Sprite, SpriteBatch, NO_SLOT};
 
 const VIEW: Rect = Rect::new(0.0, 0.0, 400.0, 300.0);
 
@@ -91,6 +91,33 @@ fn variants_and_kinds_past_the_end_use_the_last() {
     f.kind = 9;
     f.variant = 200;
     assert_eq!(pieces(&[f], &season(), false)[0].tex, 132, "kind 3's last picture");
+}
+
+/// A full atlas answers `NO_SLOT` for a season's first picture. Every variant must then stay
+/// `NO_SLOT` (no overflow, no wrap round to the snow pictures at slots 0, 1, 2), so nothing is drawn.
+#[test]
+fn pictures_that_did_not_fit_in_the_atlas_draw_nothing() {
+    let mut look = season();
+    look.pieces[0].first = NO_SLOT;
+    look.shed.first = NO_SLOT;
+    for variant in [0, 1, 2, 200] {
+        assert_eq!(look.pieces[0].slot(variant), NO_SLOT, "variant {variant}");
+    }
+    let mut f = flake(50.0, 60.0);
+    f.variant = 2;
+    let missing = pieces(&[f], &look, false);
+    assert_eq!(missing.iter().map(|s| s.tex).collect::<Vec<_>>(), [NO_SLOT]);
+    // The renderer's batch drops such a sprite, and keeps one whose picture is there
+    let mut other = f;
+    other.kind = 1;
+    let mut batch = SpriteBatch::with_capacity(4);
+    push_pieces(&mut batch, &[f, other], VIEW, &look, false);
+    assert_eq!(batch.len(), 1);
+    assert_eq!(batch.layer(layer::FAR_FLAKES as usize)[0].tex, 112);
+    // The same for loose bits off a pile
+    let mut batch = SpriteBatch::with_capacity(4);
+    push_loose(&mut batch, &thrown(20), VIEW, &look, false);
+    assert_eq!(batch.len(), 0);
 }
 
 #[test]
@@ -466,21 +493,22 @@ mod drawn {
     /// Height of a lying piece
     const LIE: f64 = (PIECE * SQUASH) as f64;
 
-    /// A white disc that fills its square's circle, as a piece picture
-    fn disc() -> Vec<u8> {
+    /// A disc that fills its square's circle, as a piece picture. `on` says which of red, green
+    /// and blue it has: all three is white.
+    fn disc(on: [bool; 3]) -> Vec<u8> {
         let mut px = Vec::with_capacity(16 * 16 * 4);
         for y in 0..16 {
             for x in 0..16 {
                 let d = f32::hypot(x as f32 - 7.5, y as f32 - 7.5);
                 let a = ((8.0 - d).clamp(0.0, 1.0) * 255.0) as u8;
-                px.extend_from_slice(&[a; 4]);
+                px.extend_from_slice(&[if on[0] { a } else { 0 }, if on[1] { a } else { 0 }, if on[2] { a } else { 0 }, a]);
             }
         }
         px
     }
 
     fn look(gpu: &mut Gpu) -> PileLook {
-        let slot = gpu.atlas_slot("test.disc", 16, 16, &disc());
+        let slot = gpu.atlas_slot("test.disc", 16, 16, &disc([true; 3]));
         PileLook {
             slots: [slot; 4],
             variants: 1,
@@ -498,13 +526,21 @@ mod drawn {
     /// One window with rounded corners whose top edge is at `window.max_y()`, its pile `depth`
     /// points deep along the straight part of the edge
     fn world(window: Rect, depth: f64) -> SurfaceManager {
+        world_of(&[window], depth)
+    }
+
+    /// The same with several windows (ids 1, 2, ...), each with a pile `depth` deep
+    fn world_of(windows: &[Rect], depth: f64) -> SurfaceManager {
         let mut sm = SurfaceManager::new(&[DisplayInfo::new(1, VIEW)], 5);
         sm.corner_radius = 16.0;
         let mut powder = PowderSystem::new(16, 1);
-        sm.update(&[WindowInfo::new(1, window)], 1.0 / 60.0, 0.0, &mut powder, |_, _| VanishDecision::Drop);
-        let field = &mut sm.surface_mut(1).expect("the window's surface").field;
-        for c in 0..field.count() {
-            field.add_height(c, depth);
+        let infos: Vec<WindowInfo> = windows.iter().enumerate().map(|(i, w)| WindowInfo::new(i as i64 + 1, *w)).collect();
+        sm.update(&infos, 1.0 / 60.0, 0.0, &mut powder, |_, _| VanishDecision::Drop);
+        for id in 1..=windows.len() as i64 {
+            let field = &mut sm.surface_mut(id).expect("the window's surface").field;
+            for c in 0..field.count() {
+                field.add_height(c, depth);
+            }
         }
         sm
     }
@@ -515,8 +551,14 @@ mod drawn {
     const STRAIGHT: std::ops::Range<usize> = 90..270;
 
     fn draw(sm: &SurfaceManager, light: bool) -> Option<Image> {
+        draw_changed(sm, light, |_, _| {})
+    }
+
+    /// Draws the piles with the look above after `change` has had its way with it
+    fn draw_changed(sm: &SurfaceManager, light: bool, change: impl Fn(&mut Gpu, &mut PileLook)) -> Option<Image> {
         let mut gpu = Gpu::new().ok()?;
-        let look = look(&mut gpu);
+        let mut look = look(&mut gpu);
+        change(&mut gpu, &mut look);
         let mut r = DisplayRenderer::new(&gpu, VIEW, 1.0);
         let mut last = None;
         // Twice, keeping the second: the first frame puts the picture into the atlas
@@ -623,5 +665,106 @@ mod drawn {
         let sum = |img: &Image, ch: usize| img.rgba.chunks_exact(4).map(|p| p[ch] as u64).sum::<u64>();
         assert_eq!(sum(&dark, 3), sum(&light, 3), "the same pieces in the same places");
         assert!(sum(&dark, 0) > sum(&light, 0), "the dark desktop's colours are the brighter ones here");
+    }
+
+    /// A switch back to winter: a display that drew pieces draws snow again. The snow must be the
+    /// picture a display gives that never drew anything but snow, byte for byte.
+    #[test]
+    fn snow_drawn_after_pieces_is_the_same_as_snow_alone() {
+        let sm = world(WINDOW, 6.0);
+        for light in [false, true] {
+            // A renderer that only ever drew snow
+            let Ok(mut gpu) = Gpu::new() else { return };
+            let mut fresh = DisplayRenderer::new(&gpu, VIEW, 1.0);
+            let mut f = fresh.begin(&mut gpu);
+            f.piles(&sm, light);
+            let Some(snow) = f.finish_image() else { return };
+            assert!(snow.rgba.iter().any(|v| *v != 0), "the snow pile is drawn");
+
+            // A renderer that drew pieces first
+            let Ok(mut gpu) = Gpu::new() else { return };
+            let look = look(&mut gpu);
+            let mut r = DisplayRenderer::new(&gpu, VIEW, 1.0);
+            let mut leaves = None;
+            for _ in 0..2 {
+                let mut f = r.begin(&mut gpu);
+                f.piles_as(&sm, light, &look);
+                leaves = f.finish_image();
+            }
+            let leaves = leaves.expect("the pieces frame");
+            assert!(leaves != snow, "pieces and snow are different pictures");
+            // More snow frames than there are sets of frame buffers, so every set that drew pieces
+            // draws snow at least once
+            for n in 0..4 {
+                let mut f = r.begin(&mut gpu);
+                f.piles(&sm, light);
+                let after = f.finish_image().expect("the snow frame");
+                assert!(after == snow, "snow frame {n} after pieces is not the snow alone (light = {light})");
+            }
+            // And forward again: the pieces come back as they were
+            let mut f = r.begin(&mut gpu);
+            f.piles_as(&sm, light, &look);
+            assert!(f.finish_image().expect("the pieces frame") == leaves, "pieces after snow changed (light = {light})");
+        }
+    }
+
+    /// How many solid pixels of the picture are clearly red, and how many clearly blue
+    fn red_and_blue(img: &Image) -> (usize, usize) {
+        let solid = img.rgba.chunks_exact(4).filter(|p| p[3] > 200);
+        let much_more = |a: u8, b: u8| a as u32 > 3 * (b as u32).max(8);
+        solid.fold((0, 0), |(red, blue), p| (red + much_more(p[0], p[2]) as usize, blue + much_more(p[2], p[0]) as usize))
+    }
+
+    #[test]
+    fn colours_are_mixed_through_the_heap() {
+        let sm = world(WINDOW, 6.0);
+        // White discs, two colours, no bed
+        let Some(img) = draw_changed(&sm, false, |_, look| {
+            look.dark[0] = [255, 0, 0];
+            look.dark[1] = [0, 0, 255];
+            (look.bed_dark, look.bed_light) = ([0; 4], [0; 4]);
+        }) else {
+            return;
+        };
+        let (red, blue) = red_and_blue(&img);
+        assert!(red > 300 && blue > 300, "{red} red and {blue} blue pixels");
+        assert!(red < blue * 3 && blue < red * 3, "one colour crowds out the other: {red} red, {blue} blue");
+    }
+
+    #[test]
+    fn pictures_are_mixed_through_the_heap() {
+        let sm = world(WINDOW, 6.0);
+        // A red disc and a blue disc as the two pictures, drawn as they are (white tint), no bed
+        let Some(img) = draw_changed(&sm, false, |gpu, look| {
+            look.slots[0] = gpu.atlas_slot("test.red", 16, 16, &disc([true, false, false]));
+            look.slots[1] = gpu.atlas_slot("test.blue", 16, 16, &disc([false, false, true]));
+            look.variants = 2;
+            look.tints = 1;
+            look.dark = [[255; 3]; 8];
+            (look.bed_dark, look.bed_light) = ([0; 4], [0; 4]);
+        }) else {
+            return;
+        };
+        let (red, blue) = red_and_blue(&img);
+        assert!(red > 300 && blue > 300, "{red} red and {blue} blue pixels");
+        assert!(red < blue * 3 && blue < red * 3, "one picture crowds out the other: {red} red, {blue} blue");
+    }
+
+    #[test]
+    fn two_piles_are_not_arranged_alike() {
+        // Two windows of one size at one height, 200 points apart, with the same snowfall
+        let (left, right) = (Rect::new(20.0, 40.0, 160.0, 100.0), Rect::new(220.0, 40.0, 160.0, 100.0));
+        let Some(img) = draw(&world_of(&[left, right], 6.0), false) else { return };
+        let (mut drawn, mut differ) = (0, 0);
+        for row in 0..LINE + 1 {
+            for x in 20..180 {
+                let pa = &img.rgba[(row * 400 + x) * 4..][..4];
+                let pb = &img.rgba[(row * 400 + x + 200) * 4..][..4];
+                drawn += (pa[3] > 0 || pb[3] > 0) as usize;
+                differ += pa.iter().zip(pb).any(|(p, q)| p.abs_diff(*q) > 24) as usize;
+            }
+        }
+        assert!(drawn > 800, "both piles are drawn ({drawn} pixels)");
+        assert!(differ * 4 > drawn, "only {differ} of {drawn} pixels differ between the two piles");
     }
 }
