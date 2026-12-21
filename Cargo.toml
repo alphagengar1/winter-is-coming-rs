@@ -8,6 +8,7 @@ members = [
     "crates/winter-festive",   # companion art, lights, frost, flyovers, penguin, events, trails
     "crates/winter-play",      # Play Mode: snowballs and snowman
     "crates/winter-claude",    # Claude Code session status: hooks, sessions, local server
+    "crates/winter-seasons",   # the seasons: what falls, how it looks, the pet's hats
     "crates/winter-app",       # binary: menu bar, overlays, frame loop, preferences, bundle
 ]
 
@@ -24,6 +25,7 @@ winter-audio = { path = "crates/winter-audio" }
 winter-festive = { path = "crates/winter-festive" }
 winter-play = { path = "crates/winter-play" }
 winter-claude = { path = "crates/winter-claude" }
+winter-seasons = { path = "crates/winter-seasons" }
 
 [profile.release]
 opt-level = 3

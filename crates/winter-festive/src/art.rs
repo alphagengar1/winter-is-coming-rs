@@ -171,7 +171,7 @@ fn pixels(c: &mut Canvas, rows: &[&str], palette: &[(char, Rgba)]) {
 }
 
 /// [`pixels`] with pixels of side `pix` (pt)
-fn pixels_at(c: &mut Canvas, rows: &[&str], pix: f64, palette: &[(char, Rgba)]) {
+pub fn pixels_at(c: &mut Canvas, rows: &[&str], pix: f64, palette: &[(char, Rgba)]) {
     let h = rows.len();
     for (r, row) in rows.iter().enumerate() {
         for (col, ch) in row.chars().enumerate() {
