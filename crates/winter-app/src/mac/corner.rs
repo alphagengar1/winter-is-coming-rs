@@ -1367,10 +1367,10 @@ impl Corner {
         self.relayout();
     }
 
-    /// The size of the hat the pet wears, in points at pet size 96; `None` with no hat (the smoke
-    /// report prints it, to show the hat followed the season)
-    pub fn hat_size(&self) -> Option<(f64, f64)> {
-        self.hat.map(|h| h.size)
+    /// The hat the pet wears, in points at pet size 96: its size and how far it reaches into the
+    /// head; `None` with no hat (the smoke report prints it, to show the hat followed the season)
+    pub fn hat_worn(&self) -> Option<((f64, f64), f64)> {
+        self.hat.map(|h| (h.size, h.sit))
     }
 
     /// While suspended (display asleep or locked) no frame timer runs; on resume the animation

@@ -18,7 +18,12 @@ Command-line modes, as in the Swift app:
   `--settings FILE` makes it read that settings file instead (the file is never written).
   `--cursor sleigh|hat|none` picks the cursor companion for it. A smoke run draws even behind a
   locked screen, so it can be measured unattended.
-- `--preferences-snapshot PREFIX` writes `PREFIX-<tab>.png` for every Preferences tab.
+  `--season NAME` shows that season for the run, whatever the settings and the calendar say
+  (`none`, `winter`, `autumn`, `spring`, `summer`, `rain`, `confetti`, `halloween`, `valentines`,
+  `new-year`; any other word is refused and nothing starts). With it, three more lines are printed
+  (four with `none`); without it a smoke run prints what it always did. See Seasons below.
+- `--preferences-snapshot PREFIX` writes `PREFIX-<tab>.png` for every Preferences tab with the
+  default settings, and `PREFIX-Season-other.png`: the Season tab as it looks in another season.
 - `--make-icon DIR` writes an `.iconset` (used by the bundle script).
 - `--audition [volume]` plays every bell variant, then the shimmer, and quits.
 - `--snapshot DIR [name ...] [--settings FILE]` takes pictures without putting anything on screen
@@ -43,6 +48,7 @@ Command-line modes, as in the Swift app:
   `CADisplayLink` that calls `App::frame`.
 - `mac/host.rs`: the real `Host`: window list, Dock, cursor, typing, power, appearance.
 - `mac/prefs.rs`: Preferences window, one table row per control.
+- `mac/calendar.rs`: today's date from the C library, and the season that date asks for.
 - `mac/delegate.rs`: the Objective-C classes (app, menu and window delegate, action targets).
 - `icon.rs`, `png.rs`: the app icon, drawn with `winter_festive::raster`, and a small PNG writer.
 - `snapshot.rs`: the `--snapshot` mode: the scene list, a scripted `Host`, the made-up desktop and
@@ -51,6 +57,132 @@ Command-line modes, as in the Swift app:
 The test `winter_state_is_pinned` in `model.rs` (Apple silicon Macs only) runs a minute of Storm and
 of Gentle from a fixed seed and compares a hash of every flake, powder grain and pile height with a
 stored number. If snow is changed on purpose, the failure message gives the new numbers to store.
+
+## Seasons
+
+Clawd comes first: the corner pet, its tray, the limits gauge and the Claude Code hooks always
+run. A season is a part switched on around him, one at a time, or none. The season is one setting
+(`AppSettings::season`); everything below follows from it in `App::apply`, so the menu, the
+Preferences window, the calendar and a settings file all switch season the same way. Winter is the
+app as it always was: same menu, same behaviour, plus the Season submenu.
+
+### The menu
+
+`fill_menu` builds the ❄︎ menu from `season_items(season)`, which says what a season has besides
+the items every season has:
+
+- First comes the **Season** submenu: "Follow the Calendar" (checked when on), then the seasons in
+  the order of `Season::ALL` with a tick on the one showing, the three holiday looks under a line of
+  their own. Summer is written "Summer (fireflies after dark)" (`season_menu_name`).
+- **Winter**: everything it had, in the same order (Pause Snow, Theme, the weather presets, Cursor
+  Effect, Cursor Trail, Christmas Lights, Sleigh Bells, Mute, Fly Santa Now, Show an Event Now,
+  Play Mode, Clear Snow).
+- **Another season**: "Pause Autumn" / "Resume Autumn" (the season's name), "Lights" (its own
+  string of lights, the `lights` switch of its tuning), "Piles Up" (the `piles` switch), Mute, and
+  "Clear Piles". "Piles Up" and "Clear Piles" are left out for a season whose `pile_height` is 0.
+- **No season**: only the Season submenu, Mute, and what every season has. There is nothing to
+  pause, so a pause left over from a season is lifted when the season becomes None (otherwise the
+  overlays would stay hidden with no item to bring them back).
+- Mute, the Claude items, Preferences and Quit are the same everywhere.
+
+Picking a season by hand sets it and switches "Follow the Calendar" off (`calendar::pick`).
+Switching "Follow the Calendar" on sets the season from today's date at once (`calendar::follow`).
+`season_action` is the whole of that as a plain function, so it is tested without a menu. The new
+menu tags: 700 + the season's place in `Season::ALL`, 11 the calendar switch, 12 "Lights", 13
+"Piles Up". The old tags are unchanged.
+
+"Fly Santa Now" and "Show an Event" on the Decorations tab do nothing outside winter.
+
+### The Season tab
+
+The first tab of Preferences: the season (same names as the menu; picking one switches the
+calendar off), "Follow the calendar", the birthday as two popups ("None", then the months; "None",
+then 1 to 31), a line that says which season is showing and who picked it, and the controls of the
+season showing: Amount, Size, Speed, Wind, "Piles up", "Lights in the season's colours". They read
+and write `settings.season_tuning` for `settings.season`. In winter and with no season they are
+greyed out and change nothing, and the last line says where winter's settings are. "Piles up" is
+also greyed for a season that cannot pile.
+
+A birthday needs both halves, and the settings throw away half a birthday when they are saved. So
+a month picked with no day takes the 1st, a day picked with no month takes January, and "None" in
+either popup clears both (`set_birthday_month`, `set_birthday_day`). While the calendar is
+followed, a birthday set to today brings Confetti at once.
+
+The other tabs are as they were. Their controls kept their order; only the numbers in their tags
+moved up, because tags count from the first control of the first tab.
+
+### The calendar
+
+`calendar::today()` reads the month, day and hour on this Mac's clock with the C library's `time`
+and `localtime_r`, declared by hand in `calendar.rs` with a copy of macOS's `struct tm` (a test
+checks its size). `calendar::season_change(settings, today)` is the whole decision: the season to
+switch to, or nothing. It answers only while the calendar is followed and the date's season
+(`Season::for_date`, with the birthday) is not the one showing.
+
+The app asks at launch, before the first `apply`, so it comes up in the right season, and then on
+the 5-second `periodic` timer, where a change goes through `set_settings` like any other change:
+saved, then applied. With the calendar not followed the clock is not read at all.
+
+### No season
+
+With `Season::None` the frame takes another road (`App::frame_idle`):
+
+- The model is not stepped. `SnowModel::advance_idle` only keeps its clock running, because the
+  Claude status lights are timed by it. Sound is stopped.
+- The big layer of each overlay is drawn empty once, and three ticks later its buffers and
+  drawables are given back, once per display, not every frame (`idle_big` remembers how far each
+  display is). It is done again after a pause or a locked screen, because those also give
+  everything back.
+- Only the thin band under the menu bar is drawn, and with no season the lights are Off in the
+  model's settings, so the band draws only while Claude's status has something to show
+  (`StatusGlow::shows`, or a card that just popped up). With nothing to show it draws one empty
+  frame and then nothing.
+- The display link is asked for 30 ticks a second (`IDLE_FPS`).
+- The pet stands on the screen's bottom edge, and Play Mode is off (the model switches it off for
+  every season but winter).
+- Pausing by the power settings still hides the overlays, and with them the status lights.
+
+Going back to a season needs nothing special: the next frame takes the usual road, the big layer
+gets its drawables back when there is something to draw, and the pet is placed on the ground again.
+The corner, the tray, the gauge and the hooks server are not told about any of this; only the
+pet's ground and hat change.
+
+**Easy to break: the lights band hangs under the big layer.** The band's layer is a part of the
+big layer (`overlay.rs`), and the big layer hides itself when its memory is given back
+(`DisplayRenderer::release`) and after two seconds with nothing to show. A hidden layer hides its
+parts, so the band, with the Claude status lights on it, would go too. Winter never meets this:
+snow is always in the air. So with no season, and in every season but winter, `App::frame` shows
+the big layer again (`keep_band_on_screen`). Before that the layer must hold an empty picture, not
+its last one: one frame holding a sprite nobody can see (`unseen_sprite`) is drawn first, which
+makes the renderer draw even though the frame is empty. `wipe` lists the displays that still need
+that frame after a pause. A cleaner fix would be in `overlay.rs` or winter-render (the two layers
+side by side under a plain parent); this piece was not allowed to edit those.
+
+### The hat
+
+`App::wear_hat` runs in every `apply`: when the season differs from the one whose hat the pet
+wears (`hat_for`), the pet gets the new season's hat, `corner::season_hat(season)`, which is
+`winter_seasons::hat(season)` turned into a picture with `petart::hat_image` (a hat's `sit` and
+`dx` are in art pixels; the corner takes points, three to a pixel). No season, no hat. The corner
+starts with the Santa cap and `hat_for` starts as Winter, so in winter at launch nothing is done
+and the picture is the one the app always had. Coming back to winter builds the cap from
+`hats::SANTA`; a test compares its pixels with the corner's own Santa cap. The hat is put on
+before the pet's art is loaded, so the panel is laid out once.
+
+Pictures of the resting pet in each hat: `docs/seasons/hat-<season>.png`.
+
+### Checking from the command line
+
+- `--smoke N --season NAME` prints, after the usual two lines: the season asked for and the one
+  the model shows, that season's hat and the hat the corner really wears (size, and how far it
+  reaches into the head); today's date as the calendar read it and the season it would give; and
+  what the menu holds for the season. With `none` a fourth line: ticks (about 30 a second), on how
+  many displays the big layer was given back, how many frames of the lights band were drawn, the
+  pet's ground and Play Mode.
+- `--smoke N --settings FILE` with a file that says `"seasonFollowsCalendar": true` comes up in
+  the calendar's season, whatever season the file names. The file is not written.
+- `--corner-snapshot PREFIX --hat <season>` and `--preferences-snapshot PREFIX`: see The hat (in
+  the corner's part below) and Build and run.
 
 ## The Claude corner (pet and tray)
 
@@ -86,7 +218,8 @@ Two rules that are easy to break:
 
 ### The hat
 
-The pet wears one hat, or none. It starts with the Santa cap. `Corner::set_hat` puts on another
+The pet wears one hat, or none. It starts with the Santa cap, and the app then gives it the hat
+of the season showing (see Seasons above). `Corner::set_hat` puts on another
 (`Some(petart::HatImage)`) or takes it off (`None`), at any time, pet showing or not. A hat is a
 picture plus three numbers, all in points at pet size 96 and scaled with the pet: its size, `sit`
 (how far its bottom reaches below the top of the head) and `dx` (how far it is moved right of the
@@ -104,7 +237,15 @@ made-up top hat of 9 x 12 art pixels, 2 pixels into the head and 1 pixel to the 
 layout with a hat that is not the Santa cap. `--hat swap` puts on the test hat, then no hat, then
 the Santa cap again, so its pictures must be the same files as a run without `--hat`. In all three
 the hats are put on while the pet shows, the way the app swaps them. Without `--hat` the pictures
-are the Santa cap's, as before hats could change.
+are the Santa cap's, as before hats could change. `--hat <season>` (`winter`, `autumn`, `spring`,
+`summer`, `rain`, `confetti`, `halloween`, `valentines`, `new-year`) puts on that season's hat,
+made by `season_hat` as in the app; `--hat winter` gives the same pictures as no `--hat`.
+
+The corner pictures need the pet's art, which is not in git. `petart::list` looks in
+`Resources/pets/` two folders above the binary (the app bundle's place; for a build in
+`target/debug` that is `target/Resources/pets/`) and in
+`~/Library/Application Support/WinterIsComing/pets/`. A link from one of those to `assets/pets`
+is enough.
 
 ### Limits
 

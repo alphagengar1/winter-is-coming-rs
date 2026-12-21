@@ -192,6 +192,10 @@ pub fn season_action(settings: &AppSettings, action: MenuAction, today: Option<c
 /// Frames a second asked of the display link with no season: only the lights band is drawn
 const IDLE_FPS: i64 = 30;
 
+/// With no season: ticks between drawing the big layer empty and giving its memory back, so the
+/// empty picture is on screen before the layer's drawables go
+const IDLE_SETTLE: u8 = 3;
+
 /// A sprite nobody can see: it adds no light and lies outside the display. A frame that holds it
 /// is still drawn, which is the way to make a layer show an empty picture now.
 fn unseen_sprite(display: winter_core::Rect) -> Sprite {
@@ -265,8 +269,9 @@ pub struct App {
     look_for: Option<Season>,
     /// The season whose hat the pet wears
     hat_for: Season,
-    /// No season: the displays whose big layer has been emptied and its memory given back
-    idle_big: Vec<i64>,
+    /// No season: the displays whose big layer has been drawn empty, each with the ticks since
+    /// then; at `IDLE_SETTLE` its memory has been given back and nothing more is done to it
+    idle_big: Vec<(i64, u8)>,
     /// Displays whose big layer may still hold the picture it showed before its memory was given
     /// back (a pause, a locked screen): the next frame outside winter draws it afresh
     wipe: Vec<i64>,
@@ -426,8 +431,15 @@ impl App {
         if let Some(asked) = self.launch.smoke_season {
             // Only with `--season`, so a plain smoke run prints what it always did
             let season = self.model.season();
-            let hat = winter_seasons::hat(season).map_or("none", |h| h.name);
-            let worn = self.claude.corner.hat_size().map_or("no hat".to_string(), |(w, h)| format!("a hat of {w:.0} x {h:.0} points"));
+            let hat = winter_seasons::hat(season).map_or("none".to_string(), |h| {
+                let (w, t) = h.size_pt();
+                format!("{} ({w:.0} x {t:.0} points, {:.0} into the head)", h.name, h.sit as f64 * winter_festive::art::PIX)
+            });
+            let worn = self
+                .claude
+                .corner
+                .hat_worn()
+                .map_or("no hat".to_string(), |((w, h), sit)| format!("a hat of {w:.0} x {h:.0} points, {sit:.0} into the head"));
             println!(
                 "smoke: season asked for {}, showing {}; its hat: {hat}; the pet wears {worn}",
                 super::season_word(asked),
@@ -453,7 +465,7 @@ impl App {
                     "smoke: no season: {} ticks ({:.1} a second), big layer given back on {} of {} displays, {} frames of the lights band drawn, pet ground {:?}, play mode {}",
                     self.idle_ticks,
                     self.idle_ticks as f64 / seconds,
-                    self.idle_big.len(),
+                    self.idle_big.iter().filter(|(_, n)| *n >= IDLE_SETTLE).count(),
                     self.overlays.len(),
                     self.idle_band_frames,
                     self.pet_ground,
@@ -519,6 +531,9 @@ impl App {
 
     /// The season the calendar asks for today, when it is followed and differs from the one showing
     fn calendar_season(&self) -> Option<Season> {
+        if !self.settings.season_follows_calendar {
+            return None; // the clock is not even read
+        }
         calendar::today().and_then(|t| calendar::season_change(&self.settings, t))
     }
 
@@ -669,7 +684,7 @@ impl App {
         }
         self.overlays = keep;
         // A display that went away takes its notes with it (it may come back as a new overlay)
-        self.idle_big.retain(|id| list.iter().any(|d| d.id == *id));
+        self.idle_big.retain(|(id, _)| list.iter().any(|d| d.id == *id));
         self.wipe.retain(|id| list.iter().any(|d| d.id == *id));
         self.display_buf = list;
         self.claude.corner.reposition();
@@ -811,18 +826,28 @@ impl App {
         let status = self.claude.glow(self.model.time());
         let alert_age = self.claude.alert_age();
         let Some(o) = self.overlays.iter_mut().find(|o| o.id == id) else { return };
-        if !self.idle_big.contains(&id) {
-            // One frame with nothing to see on it replaces whatever the last season left on
-            // screen. Then the buffers and drawables go back, which hides the layer, so it is
-            // shown again (empty) for the lights band that hangs under it.
-            let rect = o.rect;
-            let mut f = o.renderer.begin(&mut self.gpu);
-            f.push(unseen_sprite(rect));
-            if f.finish().drawn {
-                o.renderer.release();
-                keep_band_on_screen(o);
-                self.idle_big.push(id);
+        match self.idle_big.iter_mut().find(|(d, _)| *d == id) {
+            None => {
+                // One frame with nothing to see on it replaces whatever the last season left on
+                // screen (tried again on the next tick if the renderer could not draw now)
+                let rect = o.rect;
+                let mut f = o.renderer.begin(&mut self.gpu);
+                f.push(unseen_sprite(rect));
+                if f.finish().drawn {
+                    self.idle_big.push((id, 0));
+                }
             }
+            Some((_, n)) if *n < IDLE_SETTLE => {
+                *n += 1;
+                if *n == IDLE_SETTLE {
+                    // The empty picture is up: the buffers and drawables go back, once. That
+                    // hides the layer, so it is shown again (empty) for the lights band that
+                    // hangs under it.
+                    o.renderer.release();
+                    keep_band_on_screen(o);
+                }
+            }
+            Some(_) => {}
         }
         let model = &self.model;
         let view = DisplayView {
@@ -1082,12 +1107,18 @@ impl App {
         self.set_settings(s);
     }
 
+    /// Santa is winter's: in another season the button on the Decorations tab does nothing
     pub fn fly_santa_now(&mut self) {
-        self.model.start_flyover();
+        if self.settings.season == Season::Winter {
+            self.model.start_flyover();
+        }
     }
 
-    /// Cycles through the atmospheric events, for seeing how each looks
+    /// Cycles through the atmospheric events, for seeing how each looks (winter only, like Santa)
     pub fn show_event_now(&mut self) {
+        if self.settings.season != Season::Winter {
+            return;
+        }
         let e = AtmosEvent::ALL[self.event_cursor % AtmosEvent::ALL.len()];
         self.model.trigger(e);
         self.event_cursor += 1;
