@@ -41,8 +41,9 @@ Command-line modes, as in the Swift app:
 Three files draw the corner; the decisions about what to show come from `winter_claude::tray` and
 the controller in `mac/claude.rs`.
 
-- `mac/corner.rs`: `Corner`, the two borderless panels on the main display. The pet panel draws the
-  animation frames, the Santa cap and the badge, runs the frame timer and reports hover and clicks.
+- `mac/corner.rs`: `Corner`, the borderless panels on the main display (pet, tray, and the limits
+  gauge with its numbers card, see Limits below). The pet panel draws the animation frames, the Santa cap and the
+  badge, runs the frame timer and reports hover and clicks.
   The tray panel stacks the row views, scrolls past four rows with a "+N more" pill, and places
   itself above the pet (or the screen's corner with no pet).
 - `mac/rowlook.rs`: one row's view (`row_view`, `row_height`): status mark, title, body or detail
@@ -66,6 +67,50 @@ Two rules that are easy to break:
   the keyboard over.
 - The tray panel may become the key window only through a reply field, and gives the keyboard back
   when the reply box closes, so typing never stays captured away from the app in front.
+
+### Limits
+
+Left of the pet stands the limits gauge, in a panel of its own that is up whenever the pet is:
+pixel-art bars drawn like the badge (same art pixel, same outline colour), one bar per limit that
+is running, top to bottom: the 5-hour window, the week, and the week for one model (such as Fable)
+when its number differs from the week's. With nothing running there is one empty bar, so the gauge
+is always there to click. Each bar is 22 by 5 art pixels with ten cells, 10% each; lit cells are
+green, amber from 75%, red from 90%. The gauge stands two art pixels left of the resting body (the
+idle frame's), centred on its height, and does not move with the animation.
+
+A click on the gauge opens or closes the numbers card to its left (`claude_limits_open` in the
+settings, so the choice is kept): one line per bar with the percent and "resets in …"; a dim
+footnote when numbers are old ("as of 3h ago", or "Fable as of 2h ago" when only the one-model
+number is old), or alone when there is no line. The ❄︎ menu has the same numbers on one greyed
+line. The gauge takes clicks on its whole box, like the pet; the card ignores the mouse and can
+never become the key window. Hovering the pet shows nothing of this.
+
+The numbers are read from disk, never asked for over the network (`winter_claude::limits`, see its
+header): `~/Library/Application Support/WinterIsComing/limits.json`, which the user's Claude Code
+status line script writes, and `cachedUsageUtilization` in `~/.claude.json`, which Claude Code
+writes after `/usage`; the newer one wins, and the one-model week comes from the second file alone.
+`Claude::poll_limits` runs on the 5-second tick and when the menu opens; a file is read again only
+when it changed (`~/.claude.json` is looked at once a minute at most). The gauge is redrawn only
+when a bar's lit cells or colour change; the card's text is brought up to date only while it is
+open. `Corner` owns both panels and places them (`gauge_place`, `limits_place`);
+`rowlook::limits_view` draws the card on the rows' card.
+
+### Resting see-through
+
+The pet, the gauge and the open numbers card share one opacity, owned by `Corner::update_alpha`:
+`REST_ALPHA` (0.35) at rest, full when awake. The tray is never dimmed. They are held awake while
+the pointer is over the pet or the gauge, and while any Permission row exists
+(`set_needs_answer`, from `Claude::refresh`). Otherwise they stay awake for `AWAKE_FOR` (3 s) after
+the latest `wake()`: the pointer leaving, a click on the pet or gauge, the pet appearing, and a row
+becoming Permission, Question, Failed or Done (`wants_wake`). Waking fades in 0.25 s, resting in
+0.8 s; under reduce motion the opacity is set at once.
+
+Two modes, `claude_pet_hover` in the settings (default on). On: as above. Off: the pointer does
+nothing; at rest the pet and gauge panels ignore the mouse, so clicks reach whatever is behind
+them (`passes_through`, `Corner::update_pass_through`). When a row needs attention they turn solid
+as above and take clicks and the pointer until they rest again. Control+Option+Command+Shift+W
+(`hotkeys::TOGGLE_HOVER`, always registered) and the "Pet Wakes on Hover" item in the ❄︎ menu
+switch modes; the corner turns solid once on a switch.
 
 ## Differences from the Swift app
 

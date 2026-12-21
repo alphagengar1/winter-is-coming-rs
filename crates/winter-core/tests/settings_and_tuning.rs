@@ -241,3 +241,16 @@ fn wind_loop_is_quiet_bounded_and_seamless() {
     t.claude_pet_size = 1.0;
     assert_eq!(t.clamped().claude_pet_size, 64.0);
 }
+
+#[test]
+fn the_limits_card_is_closed_by_default_and_its_state_is_stored() {
+    let s = AppSettings::default();
+    assert!(!s.claude_limits_open);
+    let open = AppSettings { claude_limits_open: true, ..s.clone() };
+    let bytes = open.encoded();
+    let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(v.get("claudeLimitsOpen"), Some(&serde_json::Value::Bool(true)));
+    assert_eq!(AppSettings::decode(Some(&bytes)), open);
+    // Settings saved before the gauge existed: closed
+    assert!(!AppSettings::decode(Some(br#"{"claudeTrayFolded": true}"#)).claude_limits_open);
+}

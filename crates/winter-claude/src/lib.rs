@@ -6,6 +6,7 @@
 
 pub mod desktop;
 pub mod hooks;
+pub mod limits;
 pub mod permission;
 pub mod present;
 pub mod pet;

@@ -15,6 +15,7 @@ use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSSound, NSWorkspace};
 use objc2_foundation::NSString;
+use winter_claude::limits;
 use winter_claude::present::{self, CLAUDE_APP_BUNDLE, GHOSTTY_BUNDLE};
 use winter_claude::tray::{self, Row, RowKind, Tray};
 use winter_claude::{settings_file, Change, Decision, Host, PendingRequest, Server, ServerMsg, SessionState, Sessions};
@@ -243,6 +244,12 @@ fn close_requests(sessions: &mut Sessions, requests: &mut Vec<PendingRequest>, h
     }
 }
 
+/// Whether the change of rows between two refreshes wants a look: a row that is new, or whose
+/// kind changed, and that is anything but Working now
+fn wants_wake<K: PartialEq>(before: &[(K, RowKind)], after: &[(K, RowKind)]) -> bool {
+    after.iter().any(|(id, kind)| *kind != RowKind::Working && !before.iter().any(|(b, k)| b == id && k == kind))
+}
+
 /// The few settings `refresh` needs, copied at `apply_settings`
 struct View {
     /// `claude_cards`: show the tray; off hands every request straight back to Claude Code
@@ -253,6 +260,8 @@ struct View {
     pet_on: bool,
     /// `respect_reduce_motion` and the system setting
     reduce_motion: bool,
+    /// `claude_limits_open`: the numbers card beside the gauge is open
+    limits_open: bool,
 }
 
 pub struct Claude {
@@ -303,6 +312,10 @@ pub struct Claude {
     pub problem: Option<String>,
     /// The launch update of the hook entries failed: shown whether or not the server runs
     hooks_problem: Option<String>,
+    /// The plan's usage limits, for the gauge beside the pet, its numbers card and the menu
+    limits: limits::Reader,
+    /// Each row's session and kind at the last `refresh` (unfolded), for `wants_wake`
+    row_kinds: Vec<(String, RowKind)>,
 }
 
 fn s(t: &str) -> Retained<NSString> {
@@ -337,6 +350,11 @@ fn play(name: &str) {
     }
 }
 
+/// Seconds since 1970, the clock the limits use
+fn epoch() -> f64 {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
+}
+
 /// Reduce Motion as the snow takes it: the system setting, when the app follows it
 fn reduce_motion(st: &AppSettings) -> bool {
     st.respect_reduce_motion && NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
@@ -358,7 +376,7 @@ impl Claude {
             titles: HashMap::new(),
             top: None,
             unread: false,
-            view: View { tray_on: true, folded: false, pet_on: false, reduce_motion: false },
+            view: View { tray_on: true, folded: false, pet_on: false, reduce_motion: false, limits_open: false },
             applied: false,
             pet_id: None,
             pet_size: None,
@@ -374,6 +392,8 @@ impl Claude {
             hooks_installed: false,
             problem: None,
             hooks_problem: None,
+            limits: limits::Reader::new(&std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()),
+            row_kinds: Vec::new(),
         }
     }
 
@@ -524,6 +544,21 @@ impl Claude {
             self.pet_size = Some(st.claude_pet_size);
         }
         self.set_reduce_motion(reduce_motion(st));
+        if !self.applied {
+            // The gauge has its numbers from the start, not from the first slow tick
+            self.poll_limits();
+            // The key that switches the pet's hover on and off works for as long as the app runs
+            self.hot_keys.register_toggle();
+        }
+        self.corner.set_hover_mode(st.claude_pet_hover);
+        if st.claude_limits_open != self.view.limits_open {
+            self.view.limits_open = st.claude_limits_open;
+            if st.claude_limits_open {
+                // Fresh text before the card appears: nothing kept it current while it was closed
+                self.push_limits(epoch());
+            }
+            self.corner.set_limits_open(st.claude_limits_open);
+        }
         self.applied = true;
         self.refresh();
     }
@@ -764,6 +799,40 @@ impl Claude {
         self.corner.hover(inside);
     }
 
+    /// The pointer entered or left the limits gauge
+    pub fn gauge_hover(&mut self, inside: bool) {
+        self.corner.gauge_hover(inside);
+    }
+
+    // MARK: Limits
+
+    /// Look at the limit files again (each is read only when it changed) and bring the gauge up to
+    /// date, and the numbers card while it is open (its "resets in" counts down). Each redraws only
+    /// when what it shows changed. Called on the slow tick and when the menu opens, never per frame.
+    pub fn poll_limits(&mut self) {
+        let now = epoch();
+        self.limits.poll(now);
+        self.corner.set_gauge(&limits::gauge(self.limits.limits().as_ref(), now));
+        if self.view.limits_open {
+            self.push_limits(now);
+        }
+    }
+
+    /// Give the numbers card its text as of `now`
+    fn push_limits(&mut self, now: f64) {
+        self.corner.set_limits(&limits::view(self.limits.limits().as_ref(), now));
+    }
+
+    /// Whether any limit numbers have been read yet
+    pub fn has_limits(&self) -> bool {
+        self.limits.limits().is_some()
+    }
+
+    /// The limits as one line for the menu, as of now
+    pub fn limits_menu_line(&self) -> String {
+        limits::menu_line(self.limits.limits().as_ref(), epoch())
+    }
+
     /// The pointer entered or left the row numbered `row_no`. The row view shows and hides its
     /// hover controls itself, so nothing is rebuilt here: a rebuild would replace the view under
     /// the pointer and wipe a reply being typed.
@@ -808,6 +877,14 @@ impl Claude {
         if new_alerts(&all, |id| sessions.get(id).map(|s| s.seq), &mut self.alerted) && self.view.tray_on {
             self.alert_at = Some(Instant::now());
         }
+        // The corner turns solid for news (a row that now wants a look) and stays solid while a
+        // session waits for an answer; like the pet, whether or not the tray shows the rows
+        let kinds: Vec<(String, RowKind)> = all.iter().map(|r| (r.session.clone(), r.kind)).collect();
+        let news = wants_wake(&self.row_kinds, &kinds);
+        // Only a permission request holds it solid: that blocks a session until it is answered. A
+        // question can sit unanswered for hours, so it wakes the corner like any other news.
+        let needs_answer = kinds.iter().any(|(_, k)| matches!(k, RowKind::Permission));
+        self.row_kinds = kinds;
         self.tray.folded = folded;
         // The pet follows the sessions even with the tray off; the lights only follow drawn rows
         self.top = self.tray.top(&self.sessions, &self.requests);
@@ -833,6 +910,10 @@ impl Claude {
         self.corner.set_tray_visible(self.view.tray_on);
 
         self.corner.set_pet_visible(pet);
+        self.corner.set_needs_answer(needs_answer);
+        if news {
+            self.corner.wake();
+        }
         if pet && !self.greeted {
             self.corner.greet();
             self.greeted = true;
@@ -1297,6 +1378,24 @@ fn run_detached(cmd: &mut Command) -> bool {
 mod tests {
     use super::*;
     use winter_claude::tray::RowKind;
+
+    #[test]
+    fn news_wakes_the_corner_but_work_does_not() {
+        use RowKind::*;
+        let rows = |r: &[(&'static str, RowKind)]| r.to_vec();
+        // A new row that wants a look, or one that turned into such a row
+        assert!(wants_wake(&[], &rows(&[("a", Done)])));
+        assert!(wants_wake(&rows(&[("a", Working)]), &rows(&[("a", Permission)])));
+        assert!(wants_wake(&rows(&[("a", Working)]), &rows(&[("a", Failed)])));
+        assert!(wants_wake(&rows(&[("a", Done)]), &rows(&[("a", Question)])));
+        // Work starting or going on, nothing changing, rows leaving: no
+        assert!(!wants_wake(&[], &rows(&[("a", Working)])));
+        assert!(!wants_wake(&rows(&[("a", Done)]), &rows(&[("a", Working)])));
+        assert!(!wants_wake(&rows(&[("a", Done), ("b", Working)]), &rows(&[("b", Working), ("a", Done)])));
+        assert!(!wants_wake(&rows(&[("a", Done)]), &[]));
+        // Another session's news among old rows
+        assert!(wants_wake(&rows(&[("a", Done)]), &rows(&[("a", Done), ("b", Done)])));
+    }
 
     #[test]
     fn card_tags_round_trip() {

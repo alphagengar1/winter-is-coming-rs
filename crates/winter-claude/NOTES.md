@@ -34,3 +34,29 @@ A session is quiet when it was working and then went silent. `Interrupt` makes i
 ## Untested here (needs the Mac)
 
 See `docs/manual-tests.md` → Claude Code status. The open questions are whether the env-var headers arrive in both hosts, whether a terminal session waits for the hook before it shows its prompt, and whether Ghostty's `working directory` matches the hook's `cwd`.
+
+## Limits (`limits.rs`)
+
+The Claude plan's limits (the 5-hour window and the weekly window: percent used and reset time) are
+read from two files, never over the network, and the newer reading wins:
+
+- `~/Library/Application Support/WinterIsComing/limits.json`, written by the user's own Claude Code
+  status line script. Claude Code hands that script a `rate_limits` object after every reply in a
+  terminal session (documented on the status line page). These lines in the script, after it has
+  read stdin into `$input`, write the file:
+
+  ```bash
+  lim=$(printf '%s' "$input" | jq -c 'select(.rate_limits != null) | {at: (now | floor), rate_limits}' 2>/dev/null)
+  if [ -n "$lim" ]; then
+    wd="$HOME/Library/Application Support/WinterIsComing"
+    printf '%s' "$lim" > "$wd/limits.json.$$" 2>/dev/null && mv -f "$wd/limits.json.$$" "$wd/limits.json" 2>/dev/null
+  fi
+  ```
+
+- `~/.claude.json`, key `cachedUsageUtilization`: Claude Code's saved answer to `/usage`. Not
+  documented, and only as fresh as the last time `/usage` was opened.
+
+Known gaps (checked 2026-12-20): chats in the Claude desktop app do not run the status line, so
+they do not refresh the numbers; only terminal sessions do. The weekly limit for one model (shown by
+`/usage`) is not in the status line's data, so it is not shown. A window that is not running is
+left out (some plans report no 5-hour window at all).

@@ -126,6 +126,11 @@ pub struct AppSettings {
     pub claude_pet_size: f64,
     /// The tray of session rows is folded away (a click on the pet toggles it)
     pub claude_tray_folded: bool,
+    /// The numbers card beside the limits gauge is open (a click on the gauge toggles it)
+    pub claude_limits_open: bool,
+    /// The pointer on the pet or the gauge turns them solid and they take clicks. Off: they let
+    /// clicks through and stay see-through until something needs attention.
+    pub claude_pet_hover: bool,
 }
 
 impl Default for AppSettings {
@@ -172,6 +177,8 @@ impl Default for AppSettings {
             claude_pet: "clawd".to_string(),
             claude_pet_size: 96.0,
             claude_tray_folded: false,
+            claude_limits_open: false,
+            claude_pet_hover: true,
             window_snow: true,
         }
     }

@@ -262,6 +262,23 @@ Live check with the installed app (`Scripts/bundle.sh --install`), in a terminal
 - [ ] Untick "Show the tray of sessions above the pet": the tray goes, the badge goes, and the pet still follows the sessions (types while one works). Tick it again: the rows come back without a sound for old rows.
 - [ ] Pause Snow from the menu: the pet and tray stay.
 
+### The limits gauge
+
+- [ ] Left of the pet, pixel bars show whenever the pet does, with blocks the size of the Santa cap's: one bar per limit that is running (5-hour, week, then the week for one model such as Fable when it differs from the week). Each bar's fill matches `/usage` in Claude Code to about 10%. With no limit running there is one empty bar. The gauge stays put while the pet animates, follows it when the pet size changes or snow lifts it, and goes when the pet is hidden.
+- [ ] Click the gauge: a card with the numbers fades in to its left ("Week 36% resets in …"); click again: it fades out. Quit and relaunch with it open: it is open again. With a terminal in front, the click does not take the keyboard from it.
+- [ ] Maximise a window under the corner. Click just outside the gauge's box, and on the open numbers card: each click reaches the window below.
+- [ ] Hover the pet: it jumps as before and nothing else appears.
+- [ ] ❄︎ menu: the greyed "Claude limits: …" line above Claude Sessions shows the same percents as the numbers card.
+
+### Resting see-through
+
+- [ ] Leave the corner alone for ten seconds: the pet, the gauge and the open numbers card turn see-through (about a third solid). The tray rows stay solid.
+- [ ] Move the pointer onto the pet or the gauge: they turn solid at once and stay solid while the pointer is there, then for about 3 seconds after it leaves.
+- [ ] Trigger a permission request: they turn solid and stay solid until it is answered, then rest again after about 3 seconds. A question from Claude does not hold them solid: it turns them solid for about 3 seconds.
+- [ ] Let a session finish while they are resting: they turn solid for about 3 seconds.
+- [ ] Press Control+Option+Command+Shift+W (or pick "Pet Wakes on Hover" in the ❄︎ menu): the pet turns solid for about 3 seconds and the menu item's check flips. With it off, move the pointer over the resting pet and gauge: they stay see-through and do not jump, and a click there reaches the window behind. Tray rows still take clicks.
+- [ ] With it off, let a session finish or ask for a permission: the pet and gauge turn solid and take clicks until they rest again. Press the keys again: hovering turns them solid as before. The choice survives a relaunch.
+
 ### Replying and the keyboard
 
 - [ ] With a terminal in front, hover a done row, click Reply, type a sentence, press Enter, and keep typing: the reply is sent, and the keys after Enter land in the terminal without a click. Repeat, but press Escape instead of Enter: the reply box closes and the next keys land in the terminal.

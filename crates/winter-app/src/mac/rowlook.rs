@@ -19,6 +19,7 @@ use objc2_app_kit::{
     NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindow,
 };
 use objc2_foundation::{NSAttributedString, NSDictionary, NSPoint, NSRect, NSSize, NSString};
+use winter_claude::limits::{self, Level};
 use winter_claude::tray::{Row, RowKind, RowRequest};
 
 use super::claude::CardAction;
@@ -26,6 +27,8 @@ use super::delegate::Delegate;
 
 pub const TRAY_W: f64 = 320.0;
 pub const ROW_GAP: f64 = 6.0;
+/// Width of the limits numbers card
+pub const LIMITS_W: f64 = 250.0;
 
 /// How one row is shown right now. `Claude` keeps `expanded` and `replying` per session.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -83,6 +86,10 @@ const REQUEST_LINES: usize = 4;
 const DETAIL_H: f64 = 150.0;
 /// A text field draws its text this far in from each side
 const TEXT_INSET: f64 = 2.0;
+/// Titles: near white
+const TITLE_INK: ([f64; 3], f64) = ([1.0, 1.0, 1.0], 0.95);
+/// What happened, under the title: dimmer
+const BODY_INK: ([f64; 3], f64) = ([0.85, 0.87, 0.9], 0.8);
 
 // MARK: Sizing (pure maths, plus text measuring)
 
@@ -581,6 +588,19 @@ fn style_layer(v: &NSView, radius: f64, fill: Option<([f64; 3], f64)>, border: b
     }
 }
 
+/// The dark frosted card with a faint border that a row (and the limits numbers card) is drawn on
+fn card(w: f64, h: f64, mtm: MainThreadMarker) -> Retained<NSVisualEffectView> {
+    let fx = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mtm), rect(0.0, 0.0, w, h));
+    fx.setMaterial(NSVisualEffectMaterial::HUDWindow);
+    fx.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
+    fx.setState(NSVisualEffectState::Active);
+    style_layer(&fx, CORNER, None, true);
+    if let Some(l) = fx.layer() {
+        l.setMasksToBounds(true);
+    }
+    fx
+}
+
 fn label(text: &str, size: f64, weight: f64, c: [f64; 3], a: f64, mtm: MainThreadMarker) -> Retained<NSTextField> {
     let l = NSTextField::labelWithString(&NSString::from_str(text), mtm);
     l.setFont(Some(&NSFont::systemFontOfSize_weight(size, weight)));
@@ -752,16 +772,7 @@ pub fn row_view(
     let accent = accent(row.kind);
     let mut parts = HoverParts::default();
 
-    // The dark frosted card with a faint border
-    let fx = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mtm), rect(0.0, 0.0, TRAY_W, p.h));
-    fx.setMaterial(NSVisualEffectMaterial::HUDWindow);
-    fx.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
-    fx.setState(NSVisualEffectState::Active);
-    style_layer(&fx, CORNER, None, true);
-    if let Some(l) = fx.layer() {
-        l.setMasksToBounds(true);
-    }
-    view.addSubview(&fx);
+    view.addSubview(&card(TRAY_W, p.h, mtm));
 
     // Line 1: the status mark (✕ in its place on hover), the title, and on hover "Reply" and the
     // chevron at the right
@@ -790,7 +801,7 @@ pub fn row_view(
         parts.on.push(Retained::into_super(Retained::into_super(reply)));
         hover_right = x - 6.0;
     }
-    let title = label(&row.title, 13.0, unsafe { NSFontWeightSemibold }, [1.0, 1.0, 1.0], 0.95, mtm);
+    let title = label(&row.title, 13.0, unsafe { NSFontWeightSemibold }, TITLE_INK.0, TITLE_INK.1, mtm);
     title.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
     title.setFrame(rect(title_x, p.head_y, title_right - title_x, HEAD_H));
     view.addSubview(&title);
@@ -805,7 +816,7 @@ pub fn row_view(
 
     // The body, or everything Claude said
     if let Some((y, h, lines)) = p.body {
-        let body = wrapping_label(body_text(row), lines, [0.85, 0.87, 0.9], 0.8, mtm);
+        let body = wrapping_label(body_text(row), lines, BODY_INK.0, BODY_INK.1, mtm);
         body.setFrame(rect(PAD_X, y, TEXT_W, h));
         view.addSubview(&body);
     }
@@ -849,10 +860,140 @@ pub fn row_view(
     Retained::into_super(view)
 }
 
+// MARK: The limits numbers card
+
+/// One line of the numbers card: label, bar, percent, note
+const LIMIT_LINE_H: f64 = HEAD_H;
+const LIMIT_LINE_GAP: f64 = 4.0;
+/// The footnote's line under them
+const LIMIT_FOOT_H: f64 = 14.0;
+const LIMIT_TEXT: f64 = 12.0;
+const LIMIT_SMALL: f64 = 11.0;
+const BAR_H: f64 = 6.0;
+/// The least a bar shows once anything is used
+const BAR_SLIVER: f64 = 3.0;
+/// The longest note there is; its width is the note column's
+const LONGEST_NOTE: &str = "resets in 23h 59m";
+
+/// Height of the numbers card for `lines` lines and a footnote (or none)
+fn limits_height(lines: usize, footnote: bool) -> f64 {
+    let mut h = lines as f64 * LIMIT_LINE_H + lines.saturating_sub(1) as f64 * LIMIT_LINE_GAP;
+    if footnote {
+        h += LIMIT_FOOT_H + if lines > 0 { LIMIT_LINE_GAP } else { 0.0 };
+    }
+    PAD_Y + h + PAD_Y
+}
+
+/// Width of a bar's fill for `percent` of a bar `w` wide: a sliver at least, once anything is used
+fn bar_fill(percent: f64, w: f64) -> f64 {
+    if percent <= 0.0 {
+        return 0.0;
+    }
+    (w * percent.min(100.0) / 100.0).max(BAR_SLIVER.min(w))
+}
+
+/// A level's colour: green, then amber from 75%, red from 90% (the Done, Permission and Failed rows)
+pub fn level_accent(l: Level) -> [f64; 3] {
+    accent(match l {
+        Level::Ok => RowKind::Done,
+        Level::Warm => RowKind::Permission,
+        Level::Hot => RowKind::Failed,
+    })
+}
+
+/// Width of `text` on one line in the system font, with the space a text field keeps on each side
+fn field_w(text: &str, size: f64, weight: f64) -> f64 {
+    let attrs = font_attrs(&NSFont::systemFontOfSize_weight(size, weight));
+    let w = unsafe { NSString::from_str(text).sizeWithAttributes(Some(&attrs)) }.width;
+    w.ceil() + 2.0 * TEXT_INSET
+}
+
+/// The limits numbers card's content, [`LIMITS_W`] wide and as high as it needs, on the same card as a
+/// row: per running window its label, a thin bar, the percent and when it resets, in fixed columns
+/// so the bars line up; under them the footnote, if there is one (alone when there are no lines).
+pub fn limits_view(v: &limits::View, mtm: MainThreadMarker) -> Retained<NSView> {
+    let h = limits_height(v.lines.len(), v.footnote.is_some());
+    let view = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, LIMITS_W, h));
+    view.addSubview(&card(LIMITS_W, h, mtm));
+
+    let (bold, regular) = unsafe { (NSFontWeightSemibold, NSFontWeightRegular) };
+    // As wide as the widest label here ("Week" at least; a model's name can be longer)
+    let label_w = v.lines.iter().map(|l| field_w(&l.label, LIMIT_TEXT, bold)).fold(field_w("Week", LIMIT_TEXT, bold), f64::max);
+    let percent_w = field_w("100%", LIMIT_TEXT, regular);
+    let note_w = field_w(LONGEST_NOTE, LIMIT_SMALL, regular);
+    // The columns stand closer by the space a field keeps inside itself, so that what is drawn
+    // is `GAP` apart
+    let bar_x = PAD_X + label_w - TEXT_INSET + GAP;
+    let note_x = LIMITS_W - PAD_X - note_w;
+    let percent_x = note_x + 2.0 * TEXT_INSET - GAP - percent_w;
+    let bar_w = percent_x + TEXT_INSET - GAP - bar_x;
+    // A field in its column, centred on the line that starts at `y`
+    let place = |f: &NSTextField, x: f64, w: f64, y: f64, line_h: f64| {
+        let fh = f.fittingSize().height;
+        f.setFrame(rect(x, y + (line_h - fh) / 2.0, w, fh));
+        view.addSubview(f);
+    };
+
+    let mut y = h - PAD_Y;
+    for line in &v.lines {
+        y -= LIMIT_LINE_H;
+        place(&label(&line.label, LIMIT_TEXT, bold, TITLE_INK.0, TITLE_INK.1, mtm), PAD_X, label_w, y, LIMIT_LINE_H);
+        let track = NSView::initWithFrame(NSView::alloc(mtm), rect(bar_x, y + (LIMIT_LINE_H - BAR_H) / 2.0, bar_w, BAR_H));
+        style_layer(&track, BAR_H / 2.0, Some(([1.0, 1.0, 1.0], 0.14)), false);
+        if let Some(l) = track.layer() {
+            l.setMasksToBounds(true);
+        }
+        let fill_w = bar_fill(line.percent, bar_w);
+        if fill_w > 0.0 {
+            let fill = NSView::initWithFrame(NSView::alloc(mtm), rect(0.0, 0.0, fill_w, BAR_H));
+            style_layer(&fill, (BAR_H / 2.0).min(fill_w / 2.0), Some((level_accent(line.level), 1.0)), false);
+            track.addSubview(&fill);
+        }
+        view.addSubview(&track);
+        let percent = label(&format!("{:.0}%", line.percent), LIMIT_TEXT, regular, TITLE_INK.0, TITLE_INK.1, mtm);
+        percent.setAlignment(NSTextAlignment::Right);
+        place(&percent, percent_x, percent_w, y, LIMIT_LINE_H);
+        place(&label(&line.note, LIMIT_SMALL, regular, BODY_INK.0, BODY_INK.1, mtm), note_x, note_w, y, LIMIT_LINE_H);
+        y -= LIMIT_LINE_GAP;
+    }
+    if let Some(note) = &v.footnote {
+        let foot = label(note, LIMIT_SMALL, regular, BODY_INK.0, BODY_INK.1, mtm);
+        foot.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+        place(&foot, PAD_X, LIMITS_W - 2.0 * PAD_X, PAD_Y, LIMIT_FOOT_H);
+    }
+    view
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use winter_claude::tray::RowRequest;
+
+    #[test]
+    fn the_numbers_card_is_as_high_as_its_lines() {
+        let two = limits_height(2, false);
+        assert_eq!(two, PAD_Y + 2.0 * LIMIT_LINE_H + LIMIT_LINE_GAP + PAD_Y);
+        assert_eq!(limits_height(1, false), PAD_Y + LIMIT_LINE_H + PAD_Y);
+        // The footnote adds its line and a gap; alone, only its line
+        assert_eq!(limits_height(2, true) - two, LIMIT_LINE_GAP + LIMIT_FOOT_H);
+        assert_eq!(limits_height(0, true), PAD_Y + LIMIT_FOOT_H + PAD_Y);
+    }
+
+    #[test]
+    fn a_bar_shows_a_sliver_once_anything_is_used() {
+        assert_eq!(bar_fill(0.0, 60.0), 0.0);
+        assert_eq!(bar_fill(0.4, 60.0), BAR_SLIVER);
+        assert_eq!(bar_fill(50.0, 60.0), 30.0);
+        assert_eq!(bar_fill(100.0, 60.0), 60.0);
+        assert_eq!(bar_fill(140.0, 60.0), 60.0, "never past the track");
+    }
+
+    #[test]
+    fn the_bar_takes_the_colour_of_its_level() {
+        assert_eq!(level_accent(Level::Ok), accent(RowKind::Done));
+        assert_eq!(level_accent(Level::Warm), accent(RowKind::Permission));
+        assert_eq!(level_accent(Level::Hot), accent(RowKind::Failed));
+    }
 
     fn row(kind: RowKind, body: &str, detail: &str, n: usize) -> Row {
         let permission = kind == RowKind::Permission;

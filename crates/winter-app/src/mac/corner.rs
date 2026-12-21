@@ -1,10 +1,14 @@
 //! The corner: the animated pet in its own small panel at the bottom right of the main display,
 //! and above it the tray's panel with one row per Claude Code session. Each panel is exactly as
-//! big as what it draws, so empty space never swallows clicks.
+//! big as what it draws, so empty space never swallows clicks. Left of the pet stands the limits
+//! gauge, pixel-art bars in a panel of their own; a click on it opens and closes the numbers
+//! card to its left, a fourth panel that takes no clicks at all. The pet, the gauge and the card
+//! rest see-through and turn solid while the pointer is on them or something needs the user.
 //!
 //! The pet view is also the frame timer's target and reports timer, hover and clicks to the app
 //! (`claude_corner_tick`, `claude_corner_hover`, `claude_pet_clicked`); the app calls back into
-//! [`Corner::tick`] and [`Corner::hover`].
+//! [`Corner::tick`] and [`Corner::hover`]. The gauge view reports its hover and clicks the same way
+//! (`claude_gauge_hover`, `claude_limits_clicked`).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -31,6 +35,7 @@ use objc2_foundation::{
     NSRange, NSSize, NSString, NSTimer,
 };
 use objc2_quartz_core::{kCAFilterNearest, kCAGravityResize, CALayer, CATransaction};
+use winter_claude::limits::{self, GaugeBar, Level};
 use winter_claude::pet::{Anim, Player};
 use winter_claude::tray::{Row, RowKind};
 
@@ -46,9 +51,18 @@ const TRAY_MARGIN: f64 = 12.0;
 const TRAY_LIFT: f64 = 6.0;
 /// Rows shown before the tray scrolls
 const TRAY_ROWS: usize = 4;
+/// Space between the numbers card and the gauge
+const LIMITS_GAP: f64 = 6.0;
 /// Badge diameter
 /// Seconds rows and the tray take to fade in or out
 const FADE: f64 = 0.18;
+/// How see-through the pet, the gauge and the numbers card are at rest
+const REST_ALPHA: f64 = 0.35;
+/// Seconds they stay solid after the latest wake
+const AWAKE_FOR: f64 = 3.0;
+/// Seconds they take to turn solid, and to go back to rest
+const WAKE_FADE: f64 = 0.25;
+const REST_FADE: f64 = 0.8;
 /// One lap of the wave is 140 * 3 + 280 ms; a greeting is three laps
 const GREET_MS: u64 = 3 * 700;
 const PILL_W: f64 = 84.0;
@@ -163,6 +177,132 @@ fn badge_pixels(count: usize) -> (usize, usize, Vec<u8>) {
     (w, h, px)
 }
 
+// MARK: The limits gauge, in pixel art
+
+/// Cells in one bar of the gauge: 10% each
+const GAUGE_CELLS: usize = 10;
+/// One cell in art pixels
+const GAUGE_CELL_W: usize = 2;
+const GAUGE_CELL_H: usize = 3;
+/// One bar in art pixels: the cells inside a one-pixel outline
+const GAUGE_W: usize = GAUGE_CELLS * GAUGE_CELL_W + 2;
+const GAUGE_BAR_H: usize = GAUGE_CELL_H + 2;
+/// Space between the gauge and the resting body, in art pixels
+const GAUGE_GAP_PX: f64 = 2.0;
+/// An unlit cell: a dark slate, lighter than the outline and far from every lit colour
+const GAUGE_UNLIT: [u8; 3] = [68, 70, 82];
+const PX_UNLIT: u8 = 3;
+
+/// Height of a gauge of `bars` bars in art pixels: the bars with one clear row between them
+fn gauge_h(bars: usize) -> usize {
+    bars * GAUGE_BAR_H + bars.saturating_sub(1)
+}
+
+/// The gauge as art pixels, row 0 at the top: (width, height, pixels), each `PX_CLEAR`, `PX_INK`,
+/// `PX_FILL` (a lit cell) or `PX_UNLIT`. One bar per entry of `lit`, the first on top, each a
+/// rounded box (corners cut by one pixel) with a one-pixel ink outline around ten cells, each two
+/// pixels wide and three high; `lit[i]` cells of bar `i` are lit, from the left.
+fn gauge_pixels(lit: &[usize]) -> (usize, usize, Vec<u8>) {
+    let (w, h) = (GAUGE_W, gauge_h(lit.len()));
+    let mut px = vec![PX_CLEAR; w * h];
+    for (bar, lit) in lit.iter().enumerate() {
+        let y0 = bar * (GAUGE_BAR_H + 1);
+        for y in 0..GAUGE_BAR_H {
+            for x in 0..w {
+                let edge_x = x == 0 || x == w - 1;
+                let edge_y = y == 0 || y == GAUGE_BAR_H - 1;
+                px[(y0 + y) * w + x] = if edge_x && edge_y {
+                    PX_CLEAR
+                } else if edge_x || edge_y {
+                    PX_INK
+                } else if (x - 1) / GAUGE_CELL_W < *lit {
+                    PX_FILL
+                } else {
+                    PX_UNLIT
+                };
+            }
+        }
+    }
+    (w, h, px)
+}
+
+/// The gauge's colours, one RGBA per art pixel: the badge's ink for the outline, each bar's lit
+/// cells in its level's colour (the rows' green, amber and red), unlit cells in `GAUGE_UNLIT`.
+/// `key` is one (lit cells, level) per bar.
+fn gauge_rgba(key: &[(usize, Level)]) -> (usize, usize, Vec<[u8; 4]>) {
+    let lit: Vec<usize> = key.iter().map(|k| k.0).collect();
+    let (w, h, px) = gauge_pixels(&lit);
+    let rgba = px
+        .iter()
+        .enumerate()
+        .map(|(i, p)| match *p {
+            PX_INK => [BADGE_INK[0], BADGE_INK[1], BADGE_INK[2], 255],
+            PX_FILL => {
+                let c = rowlook::level_accent(key[i / w / (GAUGE_BAR_H + 1)].1);
+                [to8(c[0]), to8(c[1]), to8(c[2]), 255]
+            }
+            PX_UNLIT => [GAUGE_UNLIT[0], GAUGE_UNLIT[1], GAUGE_UNLIT[2], 255],
+            _ => [0, 0, 0, 0],
+        })
+        .collect();
+    (w, h, rgba)
+}
+
+/// What the gauge draws for these bars: lit cells and level per bar. It is redrawn only when
+/// this changes, not with every percent.
+fn gauge_key(bars: &[GaugeBar]) -> Vec<(usize, Level)> {
+    bars.iter().map(|b| (limits::cells(b.percent, GAUGE_CELLS), b.level)).collect()
+}
+
+/// Whether the pet and the gauge let clicks through and hear nothing of the pointer: only with
+/// hover switched off (`hover_mode` false), and then whenever nothing keeps them solid: no answer
+/// waited for, no wake still running (`now` before `awake_until`), and no pointer on them since
+/// they turned solid. Once solid for news they behave as with hover on, until they rest again.
+fn passes_through(hover_mode: bool, needs_answer: bool, pointer_on_it: bool, now: f64, awake_until: f64) -> bool {
+    !hover_mode && !(needs_answer || pointer_on_it || now < awake_until)
+}
+
+/// Whether point `p` (x, y) is inside rectangle `r` (x, y, w, h)
+fn point_in(p: (f64, f64), r: (f64, f64, f64, f64)) -> bool {
+    p.0 >= r.0 && p.1 >= r.1 && p.0 < r.0 + r.2 && p.1 < r.1 + r.3
+}
+
+/// How solid the pet, the gauge and the numbers card are: full while `held` (the pointer is on
+/// the pet or the gauge, or a session waits for an answer) and until `awake_until` (the latest
+/// wake plus `AWAKE_FOR`), else at rest. Times in seconds on one clock.
+fn target_alpha(held: bool, now: f64, awake_until: f64) -> f64 {
+    if held || now < awake_until {
+        1.0
+    } else {
+        REST_ALPHA
+    }
+}
+
+fn to8(v: f64) -> u8 {
+    (v.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+/// The resting body's box, from one frame's alpha (row 0 at the top): from the first to the last
+/// row with a solid run of pixels (not a stray pixel), as wide as the solid pixels in those rows.
+/// (left, top, right, bottom) in pixels, right and bottom exclusive.
+fn body_box(alpha: &[u8], w: usize, h: usize) -> Option<(usize, usize, usize, usize)> {
+    let solid = |x: usize, y: usize| alpha[y * w + x] > 128;
+    let run = |y: &usize| (0..w).filter(|&x| solid(x, *y)).count() >= 8;
+    let top = (0..h).find(run)?;
+    let bottom = (0..h).rev().find(run)?;
+    let (left, right) = (top..=bottom).flat_map(|y| (0..w).filter(move |&x| solid(x, y))).fold((w, 0), |(l, r), x| (l.min(x), r.max(x)));
+    Some((left, top, right + 1, bottom + 1))
+}
+
+/// Bottom-left of the gauge (`gauge`: w, h): left of the resting body (`body`: x, y, w, h, global
+/// points) by `gap`, centred on its height, in whole points, kept inside the screen's visible
+/// frame (`vis`: x, y, w, h)
+fn gauge_place(body: (f64, f64, f64, f64), gauge: (f64, f64), gap: f64, vis: (f64, f64, f64, f64)) -> (f64, f64) {
+    let x = (body.0 - gap - gauge.0).round().min(vis.0 + vis.2 - gauge.0).max(vis.0);
+    let y = (body.1 + (body.3 - gauge.1) / 2.0).round().min(vis.1 + vis.3 - gauge.1).max(vis.1);
+    (x, y)
+}
+
 /// The top-right corner of the resting body, from one frame's alpha (row 0 at the top): the
 /// first row with a solid run of pixels (the head top, not a stray pixel) and the rightmost solid
 /// pixel within the four rows from there (the head's side, not the arms further down). (right
@@ -255,6 +395,14 @@ fn tray_place(anchor_top: f64, vis: (f64, f64, f64, f64)) -> (f64, f64, f64) {
     let bottom = anchor_top.max(vis.1) + TRAY_LIFT;
     let x = vis.0 + vis.2 - TRAY_MARGIN - TRAY_W;
     (x, bottom, vis.1 + vis.3 - TRAY_MARGIN - bottom)
+}
+
+/// Bottom-left of the numbers card (`card`: w, h): left of the gauge (`gauge`: x, y, w, h) by
+/// `LIMITS_GAP`, bottoms level, kept inside the screen's visible frame (`vis`: x, y, w, h)
+fn limits_place(gauge: (f64, f64, f64, f64), card: (f64, f64), vis: (f64, f64, f64, f64)) -> (f64, f64) {
+    let x = (gauge.0 - LIMITS_GAP - card.0).min(vis.0 + vis.2 - card.0).max(vis.0);
+    let y = gauge.1.min(vis.1 + vis.3 - card.1).max(vis.1);
+    (x, y)
 }
 
 /// A Permission row is out of sight above the scroll view's visible part (scrolled `scroll_y`
@@ -425,7 +573,8 @@ fn next_scroll(heights: &[f64], scroll_y: f64, view_h: f64) -> f64 {
 
 define_class!(
     /// A corner window. It can take keys when a reply box in it is clicked (borderless panels cannot
-    /// by default), without making this app the active app.
+    /// by default), without making this app the active app. One that ignores the mouse (the numbers
+    /// card) never takes them.
     #[unsafe(super(NSPanel))]
     #[thread_kind = MainThreadOnly]
     #[name = "WinterCornerPanel"]
@@ -434,7 +583,7 @@ define_class!(
     impl CornerPanel {
         #[unsafe(method(canBecomeKeyWindow))]
         fn can_become_key(&self) -> bool {
-            true
+            !self.ignoresMouseEvents()
         }
     }
 );
@@ -446,15 +595,22 @@ const RETRY_MS: u64 = 50;
 static HOVER_INSIDE: AtomicBool = AtomicBool::new(false);
 /// Clicks on the pet not yet handed to the app
 static CLICKS: AtomicU32 = AtomicU32::new(0);
-/// One queued retry at most per kind of callback: [tick, hover, click]
-static PENDING: [AtomicBool; 3] = [AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)];
+/// Whether the pointer is over the limits gauge, as last reported by AppKit
+static GAUGE_HOVER_INSIDE: AtomicBool = AtomicBool::new(false);
+/// Clicks on the limits gauge not yet handed to the app
+static GAUGE_CLICKS: AtomicU32 = AtomicU32::new(0);
+/// One queued retry at most per kind of callback: [tick, hover, click, gauge click, gauge hover]
+static PENDING: [AtomicBool; 5] =
+    [AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false), AtomicBool::new(false)];
 
-/// What the pet view reports to the app
+/// What the pet view and the gauge view report to the app
 #[derive(Clone, Copy)]
 enum Report {
     Tick = 0,
     Hover = 1,
     Click = 2,
+    GaugeClick = 3,
+    GaugeHover = 4,
 }
 
 /// Hand `r` to the app. The state is read when it runs, so one late delivery carries every
@@ -469,6 +625,12 @@ fn run_report(r: Report, a: &mut super::App) {
                 a.claude_pet_clicked();
             }
         }
+        Report::GaugeClick => {
+            if GAUGE_CLICKS.swap(0, Ordering::Relaxed) % 2 == 1 {
+                a.claude_limits_clicked();
+            }
+        }
+        Report::GaugeHover => a.claude_gauge_hover(GAUGE_HOVER_INSIDE.load(Ordering::Relaxed)),
     }
 }
 
@@ -504,8 +666,10 @@ fn retry(r: Report, tries: u32) {
 /// Stop retrying `r`: clear its pending mark, and forget clicks that were never handed over
 fn give_up(r: Report) {
     PENDING[r as usize].store(false, Ordering::Relaxed);
-    if matches!(r, Report::Click) {
-        CLICKS.store(0, Ordering::Relaxed);
+    match r {
+        Report::Click => CLICKS.store(0, Ordering::Relaxed),
+        Report::GaugeClick => GAUGE_CLICKS.store(0, Ordering::Relaxed),
+        _ => {}
     }
 }
 
@@ -546,6 +710,44 @@ define_class!(
         fn mouse_up(&self, _e: &NSEvent) {
             CLICKS.fetch_add(1, Ordering::Relaxed);
             deliver(Report::Click);
+        }
+    }
+);
+
+define_class!(
+    /// The limits gauge: draws through its layers; a click on it opens or closes the numbers card,
+    /// and the pointer on it keeps the corner solid
+    #[unsafe(super(NSView))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "WinterGaugeView"]
+    pub struct GaugeView;
+
+    impl GaugeView {
+        #[unsafe(method(mouseEntered:))]
+        fn mouse_entered(&self, _e: &NSEvent) {
+            GAUGE_HOVER_INSIDE.store(true, Ordering::Relaxed);
+            deliver(Report::GaugeHover);
+        }
+
+        #[unsafe(method(mouseExited:))]
+        fn mouse_exited(&self, _e: &NSEvent) {
+            GAUGE_HOVER_INSIDE.store(false, Ordering::Relaxed);
+            deliver(Report::GaugeHover);
+        }
+
+        #[unsafe(method(acceptsFirstMouse:))]
+        fn accepts_first_mouse(&self, _e: Option<&NSEvent>) -> bool {
+            true
+        }
+
+        /// Taken so the matching mouse up comes here
+        #[unsafe(method(mouseDown:))]
+        fn mouse_down(&self, _e: &NSEvent) {}
+
+        #[unsafe(method(mouseUp:))]
+        fn mouse_up(&self, _e: &NSEvent) {
+            GAUGE_CLICKS.fetch_add(1, Ordering::Relaxed);
+            deliver(Report::GaugeClick);
         }
     }
 );
@@ -778,23 +980,30 @@ fn image_obj(img: &CGImage) -> &AnyObject {
     unsafe { &*(img as *const CGImage).cast::<AnyObject>() }
 }
 
-/// An image of `w` x `h` art pixels from `badge_pixels`, in the badge's colours, each art pixel a
+/// An image of `w` x `h` art pixels from `badge_pixels`, in the badge's colours (see `art_image`)
+fn badge_image(w: usize, h: usize, px: &[u8], fill: [f64; 3], block: usize) -> Option<CFRetained<CGImage>> {
+    let fill = [to8(fill[0]), to8(fill[1]), to8(fill[2])];
+    let art: Vec<[u8; 4]> = px
+        .iter()
+        .map(|p| match *p {
+            PX_INK => [BADGE_INK[0], BADGE_INK[1], BADGE_INK[2], 255],
+            PX_FILL => [fill[0], fill[1], fill[2], 255],
+            _ => [0, 0, 0, 0],
+        })
+        .collect();
+    art_image(w, h, &art, block)
+}
+
+/// An image of `w` x `h` art pixels (`art`: one RGBA each, row 0 at the top), each art pixel a
 /// `block` x `block` square of image pixels. Drawing the blocks into the image keeps the edges
 /// crisp wherever it is scaled with smoothing (renderInContext ignores the nearest filter).
-fn badge_image(w: usize, h: usize, px: &[u8], fill: [f64; 3], block: usize) -> Option<CFRetained<CGImage>> {
-    let to8 = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-    let fill = [to8(fill[0]), to8(fill[1]), to8(fill[2])];
-    let colour = |p: u8| match p {
-        PX_INK => [BADGE_INK[0], BADGE_INK[1], BADGE_INK[2], 255],
-        PX_FILL => [fill[0], fill[1], fill[2], 255],
-        _ => [0, 0, 0, 0],
-    };
+fn art_image(w: usize, h: usize, art: &[[u8; 4]], block: usize) -> Option<CFRetained<CGImage>> {
     let block = block.max(1);
     let (iw, ih) = (w * block, h * block);
     let mut rgba = vec![0u8; iw * ih * 4];
     for y in 0..ih {
         for x in 0..iw {
-            let c = colour(px[(y / block) * w + x / block]);
+            let c = art[(y / block) * w + x / block];
             rgba[(y * iw + x) * 4..(y * iw + x) * 4 + 4].copy_from_slice(&c);
         }
     }
@@ -805,8 +1014,8 @@ fn badge_image(w: usize, h: usize, px: &[u8], fill: [f64; 3], block: usize) -> O
     CGBitmapContextCreateImage(Some(&ctx))
 }
 
-/// The resting frame's (idle, first) head corner as fractions of the cell
-fn rest_corner(art: &PetArt) -> Option<(f64, f64)> {
+/// The resting frame's (idle, first) alpha, row 0 at the top: (alpha, width, height)
+fn rest_alpha(art: &PetArt) -> Option<(Vec<u8>, usize, usize)> {
     let img = art.frames.first()?.first()?;
     let (w, h) = (CGImage::width(Some(img)), CGImage::height(Some(img)));
     let space = CGColorSpace::new_device_rgb()?;
@@ -818,9 +1027,7 @@ fn rest_corner(art: &PetArt) -> Option<(f64, f64)> {
         return None;
     }
     let rgba = unsafe { std::slice::from_raw_parts(data, w * h * 4) };
-    let alpha: Vec<u8> = rgba.chunks_exact(4).map(|p| p[3]).collect();
-    let (right, top) = head_corner(&alpha, w, h)?;
-    Some((right as f64 / w as f64, top as f64 / h as f64))
+    Some((rgba.chunks_exact(4).map(|p| p[3]).collect(), w, h))
 }
 
 fn new_layer() -> Retained<CALayer> {
@@ -833,8 +1040,13 @@ fn new_layer() -> Retained<CALayer> {
 
 /// Animate `change` (an alpha change through an `animator()` proxy) over [`FADE`], then run `done`
 fn fade(change: impl Fn() + 'static, done: Option<Box<dyn Fn()>>) {
+    fade_over(FADE, change, done);
+}
+
+/// Animate `change` over `secs` seconds, then run `done`
+fn fade_over(secs: f64, change: impl Fn() + 'static, done: Option<Box<dyn Fn()>>) {
     let changes = RcBlock::new(move |ctx: NonNull<NSAnimationContext>| {
-        unsafe { ctx.as_ref() }.setDuration(FADE);
+        unsafe { ctx.as_ref() }.setDuration(secs);
         change();
     });
     let done = done.map(RcBlock::new);
@@ -892,6 +1104,42 @@ pub struct Corner {
     heights: Vec<f64>,
     /// Bumped on every show or hide of the tray, so a stale fade-out does not hide it
     tray_gen: Rc<Cell<u64>>,
+
+    /// The limits gauge left of the pet, up whenever the pet is
+    gauge_panel: Retained<CornerPanel>,
+    gauge_view: Retained<GaugeView>,
+    gauge_root: Retained<CALayer>,
+    gauge: Retained<CALayer>,
+    /// What the gauge draws now (`gauge_key`): one entry per bar
+    gauge_key: Vec<(usize, Level)>,
+    /// The pointer is over the gauge
+    gauge_hover: bool,
+    /// The resting body's box (left, top, right, bottom; fractions of the cell), which the gauge
+    /// stands beside
+    rest_body: Option<(f64, f64, f64, f64)>,
+
+    /// The numbers card left of the gauge, up while `limits_open`
+    limits_panel: Retained<CornerPanel>,
+    limits_open: bool,
+    /// The card is up or fading in (false while it fades out)
+    limits_shown: bool,
+    /// What the card was last built from; None before the first `set_limits`
+    limits_last: Option<limits::View>,
+    /// Bumped on every show or hide of the card, so a stale fade-out does not hide it
+    limits_gen: Rc<Cell<u64>>,
+
+    /// A session waits for the user's answer: the corner stays solid
+    needs_answer: bool,
+    /// `claude_pet_hover`: the pointer on the pet or the gauge turns them solid and they take
+    /// clicks. Off, they do neither until something needs attention.
+    hover_mode: bool,
+    /// The pet and gauge panels ignore the mouse now (`passes_through`)
+    pass_through: bool,
+    /// Until when the corner stays solid after the latest wake, in seconds on `clock`
+    awake_until: f64,
+    /// How solid the pet, gauge and card panels are (set) now: 1, or `REST_ALPHA`. The one place
+    /// their alpha comes from; only `update_alpha` and the card's show change it.
+    alpha: f64,
 }
 
 impl Corner {
@@ -940,6 +1188,29 @@ impl Corner {
         tray_box.addSubview(&more);
         tray_panel.setContentView(Some(&tray_box));
 
+        // Limits gauge: like the pet panel, the whole box takes the click (see above), a click
+        // never gives it the keyboard (nothing in it wants keys), and it hears the pointer come
+        // and go
+        let gauge_panel = make_panel(mtm, false);
+        gauge_panel.setIgnoresMouseEvents(false);
+        let gauge_view: Retained<GaugeView> = unsafe { msg_send![GaugeView::alloc(mtm), initWithFrame: ns_rect(0.0, 0.0, 10.0, 10.0)] };
+        let gauge_root = CALayer::new();
+        gauge_view.setLayer(Some(&gauge_root));
+        gauge_view.setWantsLayer(true);
+        let gauge = new_layer();
+        gauge_root.addSublayer(&gauge);
+        let owner: &AnyObject = &gauge_view;
+        let area = unsafe {
+            NSTrackingArea::initWithRect_options_owner_userInfo(NSTrackingArea::alloc(), ns_rect(0.0, 0.0, 0.0, 0.0), opts, Some(owner), None)
+        };
+        gauge_view.addTrackingArea(&area);
+        gauge_panel.setContentView(Some(&gauge_view));
+
+        // Numbers card: something to read, never to click. Clicks go to whatever is under it,
+        // and it cannot become the key window (see `CornerPanel`).
+        let limits_panel = make_panel(mtm, true);
+        limits_panel.setIgnoresMouseEvents(true);
+
         Corner {
             mtm,
             delegate,
@@ -978,7 +1249,28 @@ impl Corner {
             last: Vec::new(),
             heights: Vec::new(),
             tray_gen: Rc::new(Cell::new(0)),
+            gauge_panel,
+            gauge_view,
+            gauge_root,
+            gauge,
+            gauge_key: vec![(0, Level::Ok)],
+            gauge_hover: false,
+            rest_body: None,
+            limits_panel,
+            limits_open: false,
+            limits_shown: false,
+            limits_last: None,
+            limits_gen: Rc::new(Cell::new(0)),
+            needs_answer: false,
+            hover_mode: true,
+            pass_through: false,
+            awake_until: 0.0,
+            alpha: 1.0,
         }
+    }
+
+    fn now_s(&self) -> f64 {
+        self.clock.elapsed().as_secs_f64()
     }
 
     fn now_ms(&self) -> u64 {
@@ -994,10 +1286,19 @@ impl Corner {
     pub fn set_art(&mut self, art: Option<PetArt>, cell_pt: f64) {
         self.art = art;
         self.cell_pt = cell_pt;
-        self.rest_corner = self.art.as_ref().and_then(rest_corner);
+        let rest = self.art.as_ref().and_then(rest_alpha);
+        let frac = |x: usize, y: usize, w: usize, h: usize| (x as f64 / w as f64, y as f64 / h as f64);
+        self.rest_corner = rest.as_ref().and_then(|(a, w, h)| head_corner(a, *w, *h).map(|(r, t)| frac(r, t, *w, *h)));
+        self.rest_body = rest.as_ref().and_then(|(a, w, h)| {
+            body_box(a, *w, *h).map(|(x0, y0, x1, y1)| {
+                let ((x0, y0), (x1, y1)) = (frac(x0, y0, *w, *h), frac(x1, y1, *w, *h));
+                (x0, y0, x1, y1)
+            })
+        });
         if self.art.is_some() {
             self.content = self.compute_content();
             self.layout_pet_layers();
+            self.layout_gauge();
         }
         self.update_pet();
     }
@@ -1011,6 +1312,7 @@ impl Corner {
         self.cell_pt = cell_pt;
         self.content = self.compute_content();
         self.layout_pet_layers();
+        self.layout_gauge();
         if self.pet_shown() {
             self.place_pet();
             // Redraw the current frame so the cap takes the new scale; the player is not touched
@@ -1030,8 +1332,9 @@ impl Corner {
         if on {
             self.cancel_timer();
         } else {
-            self.apply();
+            self.wake();
         }
+        self.update_gauge();
     }
 
     pub fn set_pet_visible(&mut self, on: bool) {
@@ -1061,7 +1364,7 @@ impl Corner {
             return;
         }
         self.greet_until = Some(self.now_ms() + GREET_MS);
-        self.apply();
+        self.wake();
     }
 
     pub fn set_ground(&mut self, y: Option<f64>) {
@@ -1107,8 +1410,119 @@ impl Corner {
         if !self.pet_shown() {
             return;
         }
-        self.hovering = inside;
+        // While clicks pass through, the pointer does not count (a late report may still come)
+        self.hovering = inside && !self.pass_through;
+        if inside || self.pass_through {
+            self.apply();
+        } else if self.hover_mode {
+            // It lingers after the pointer leaves
+            self.wake();
+        } else {
+            // With hover off the pointer leaving starts nothing new
+            self.apply();
+        }
+    }
+
+    /// The pointer entered or left the limits gauge
+    pub fn gauge_hover(&mut self, inside: bool) {
+        if !self.gauge_wanted() {
+            return;
+        }
+        self.gauge_hover = inside && !self.pass_through;
+        if inside || self.pass_through || !self.hover_mode {
+            self.apply();
+        } else {
+            self.wake();
+        }
+    }
+
+    /// Whether the pointer on the pet or the gauge turns them solid (`claude_pet_hover`)
+    pub fn set_hover_mode(&mut self, on: bool) {
+        if on != self.hover_mode {
+            self.hover_mode = on;
+            if !on {
+                // Switched off: at rest at once, wherever the pointer is, so the change shows
+                self.awake_until = 0.0;
+                self.hovering = false;
+                self.gauge_hover = false;
+            }
+            self.apply();
+        }
+    }
+
+    /// Bring the pet and gauge panels to `passes_through` for now. While they pass clicks
+    /// through (they go to what is behind; the tray keeps its clicks) the pointer neither holds
+    /// the corner solid nor wakes it. When that ends, where the pointer is now counts again.
+    fn update_pass_through(&mut self) {
+        let pass = passes_through(self.hover_mode, self.needs_answer, self.hovering || self.gauge_hover, self.now_s(), self.awake_until);
+        if pass == self.pass_through {
+            return;
+        }
+        self.pass_through = pass;
+        self.pet_panel.setIgnoresMouseEvents(pass);
+        self.gauge_panel.setIgnoresMouseEvents(pass);
+        if pass {
+            self.hovering = false;
+            self.gauge_hover = false;
+        } else {
+            // A panel that ignored the mouse heard nothing of the pointer: ask where it is
+            let m = NSEvent::mouseLocation();
+            let on = |shown: bool, f: NSRect| shown && point_in((m.x, m.y), (f.origin.x, f.origin.y, f.size.width, f.size.height));
+            self.hovering = on(self.pet_shown(), self.pet_panel.frame());
+            self.gauge_hover = on(self.gauge_wanted(), self.gauge_panel.frame());
+        }
+    }
+
+    /// Whether a session waits for the user's answer (a Permission or Question row exists): the
+    /// corner stays solid until it is given, then lingers like after a hover
+    pub fn set_needs_answer(&mut self, on: bool) {
+        if on == self.needs_answer {
+            return;
+        }
+        self.needs_answer = on;
+        if on {
+            self.apply();
+        } else {
+            self.wake();
+        }
+    }
+
+    /// Something happened that the user may want to see, or they touched the corner: solid now,
+    /// and for `AWAKE_FOR` from now
+    pub fn wake(&mut self) {
+        self.awake_until = self.now_s() + AWAKE_FOR;
         self.apply();
+    }
+
+    /// Something holds the corner solid: the pointer on the pet or the gauge, or a waiting answer
+    fn held(&self) -> bool {
+        self.hovering || self.gauge_hover || self.needs_answer
+    }
+
+    /// Bring the pet, gauge and card panels to `target_alpha` for now. Nothing happens unless the
+    /// target changed. They fade (quickly to solid, slowly to rest) unless Reduce Motion is on or
+    /// the panel is not up.
+    fn update_alpha(&mut self) {
+        let target = target_alpha(self.held(), self.now_s(), self.awake_until);
+        if target == self.alpha {
+            return;
+        }
+        self.alpha = target;
+        let secs = if target > REST_ALPHA { WAKE_FADE } else { REST_FADE };
+        let animate = !self.reduce_motion && !self.offscreen;
+        let mut panels = vec![&self.pet_panel, &self.gauge_panel];
+        // A card that is fading out keeps going
+        if self.limits_shown {
+            panels.push(&self.limits_panel);
+        }
+        for p in panels {
+            if animate && p.isVisible() {
+                let w = p.clone();
+                fade_over(secs, move || w.animator().setAlphaValue(target), None);
+            } else {
+                p.setAlphaValue(target);
+            }
+        }
     }
 
     /// Screens changed
@@ -1194,6 +1608,10 @@ impl Corner {
         let feet = feet_y(self.ground, f.origin.y, screen.visibleFrame().origin.y);
         let (x, y) = pet_origin(self.content, self.pet_cx(), f.origin.x + f.size.width, feet);
         self.pet_panel.setFrame_display(ns_rect(x, y, self.content.w, self.content.h), true);
+        self.place_gauge();
+        if self.limits_panel.isVisible() {
+            self.place_limits();
+        }
     }
 
     /// Show or hide the pet panel after a change of art or visibility, and move the tray with it
@@ -1203,12 +1621,14 @@ impl Corner {
             if !self.offscreen {
                 self.pet_panel.orderFrontRegardless();
             }
-            self.apply();
+            // It shows solid, then goes to rest
+            self.wake();
         } else {
             self.cancel_timer();
             self.hovering = false;
             self.pet_panel.orderOut(None);
         }
+        self.update_gauge();
         self.relayout();
     }
 
@@ -1228,7 +1648,9 @@ impl Corner {
         if self.greet_until.is_some_and(|g| now >= g) {
             self.greet_until = None;
         }
+        self.update_pass_through();
         self.player.set(self.effective(), now);
+        self.update_alpha();
         self.show_at(now);
     }
 
@@ -1269,12 +1691,197 @@ impl Corner {
         if let Some(g) = self.greet_until {
             wake = Some(wake.map_or(g, |w| w.min(g)));
         }
+        // The moment the corner goes back to rest, when only the timeout keeps it solid
+        let rest = (self.awake_until * 1000.0).ceil() as u64;
+        if !self.held() && rest > now_ms {
+            wake = Some(wake.map_or(rest, |w| w.min(rest)));
+        }
         if let Some(w) = wake.filter(|_| !self.suspended) {
             let secs = (w.saturating_sub(now_ms)).max(1) as f64 / 1000.0;
             let target: &AnyObject = &self.pet_view;
             let t = unsafe { NSTimer::timerWithTimeInterval_target_selector_userInfo_repeats(secs, target, sel!(cornerTick:), None, false) };
             unsafe { NSRunLoop::mainRunLoop().addTimer_forMode(&t, NSRunLoopCommonModes) };
             self.timer = Some(t);
+        }
+    }
+
+    // MARK: Limits gauge and numbers card
+
+    /// What the gauge shows: one bar per limit that is running, top to bottom. Redrawn only when
+    /// a bar's lit cells or colour change; laid out and placed again when the number of bars does.
+    pub fn set_gauge(&mut self, bars: &[GaugeBar]) {
+        let key = gauge_key(bars);
+        if key == self.gauge_key {
+            return;
+        }
+        let resized = key.len() != self.gauge_key.len();
+        self.gauge_key = key;
+        if resized && self.art.is_some() {
+            self.layout_gauge();
+            self.place_gauge();
+            if self.limits_shown {
+                self.place_limits();
+            }
+        } else {
+            self.draw_gauge();
+        }
+    }
+
+    /// Open or close the numbers card (a click on the gauge, kept in the settings)
+    pub fn set_limits_open(&mut self, on: bool) {
+        if on != self.limits_open {
+            self.limits_open = on;
+            self.update_limits();
+        }
+    }
+
+    /// What the numbers card shows. Its content is rebuilt only when `v` differs from the last one.
+    pub fn set_limits(&mut self, v: &limits::View) {
+        if self.limits_last.as_ref() == Some(v) {
+            return;
+        }
+        let view = rowlook::limits_view(v, self.mtm);
+        self.limits_panel.setContentSize(view.frame().size);
+        self.limits_panel.setContentView(Some(&view));
+        self.limits_panel.invalidateShadow();
+        self.limits_last = Some(v.clone());
+        // Its height may have changed, and the first content can arrive with the card already open
+        self.update_limits();
+    }
+
+    /// Draw the gauge's bitmap for `gauge_key` at the art pixel size held
+    fn draw_gauge(&self) {
+        let (w, h, art) = gauge_rgba(&self.gauge_key);
+        // Image pixels per art pixel as for the badge
+        let block = (self.art_px() * 4.0).ceil() as usize;
+        if let Some(img) = art_image(w, h, &art, block) {
+            CATransaction::begin();
+            CATransaction::setDisableActions(true);
+            unsafe { self.gauge.setContents(Some(image_obj(&img))) };
+            CATransaction::commit();
+        }
+    }
+
+    /// Size the gauge panel and its layers for the cell size held: every art pixel the size of the
+    /// badge's and the cap's, in a panel of whole points
+    fn layout_gauge(&self) {
+        let px = self.art_px();
+        let (w, h) = (GAUGE_W as f64 * px, gauge_h(self.gauge_key.len()) as f64 * px);
+        let size = NSSize::new(w.ceil(), h.ceil());
+        self.gauge_panel.setContentSize(size);
+        self.gauge_view.setFrame(ns_rect(0.0, 0.0, size.width, size.height));
+        CATransaction::begin();
+        CATransaction::setDisableActions(true);
+        self.gauge_root.setFrame(CGRect::new(CGPoint::new(0.0, 0.0), size));
+        self.gauge.setFrame(CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(w, h)));
+        CATransaction::commit();
+        self.draw_gauge();
+    }
+
+    /// The resting body's box in cell points (the box over all frames when the resting frame
+    /// could not be read)
+    fn rest_rect(&self) -> Option<Rect> {
+        let a = self.art.as_ref()?;
+        Some(match self.rest_body {
+            Some((x0, y0, x1, y1)) => {
+                let (cw, ch) = (self.cell_pt, cell_h(self.cell_pt));
+                Rect { x: x0 * cw, y: y0 * ch, w: (x1 - x0) * cw, h: (y1 - y0) * ch }
+            }
+            None => bbox_rect(a.bbox, self.cell_pt),
+        })
+    }
+
+    /// Move the gauge beside the resting body, for where the pet panel is now. It stays there
+    /// while the sprite animates.
+    fn place_gauge(&self) {
+        let (Some(screen), Some(body)) = (main_screen(self.mtm), self.rest_rect()) else { return };
+        let (p, c, g, v) = (self.pet_panel.frame(), self.content, self.gauge_panel.frame().size, screen.visibleFrame());
+        // The body's box in global points, y up
+        let body = (p.origin.x + body.x - c.x, p.origin.y + c.h - (body.y - c.y) - body.h, body.w, body.h);
+        let gap = GAUGE_GAP_PX * self.art_px();
+        let (x, y) = gauge_place(body, (g.width, g.height), gap, (v.origin.x, v.origin.y, v.size.width, v.size.height));
+        self.gauge_panel.setFrameOrigin(NSPoint::new(x, y));
+    }
+
+    /// Whether the gauge belongs on screen: with the pet, while the display is awake. Never in a
+    /// snapshot.
+    fn gauge_wanted(&self) -> bool {
+        self.pet_shown() && !self.suspended && !self.offscreen
+    }
+
+    /// Show or hide the gauge with the pet, and the numbers card with the gauge
+    fn update_gauge(&mut self) {
+        if self.gauge_wanted() {
+            self.place_gauge();
+            // In front of the pet panel, whose box can reach under the gauge: a click on the
+            // gauge is the gauge's
+            self.gauge_panel.orderFrontRegardless();
+        } else {
+            self.gauge_panel.orderOut(None);
+            // No exit is reported for a panel that goes away under the pointer
+            self.gauge_hover = false;
+        }
+        self.update_limits();
+    }
+
+    /// Whether the numbers card belongs on screen: open, beside a gauge that shows, with
+    /// something to show
+    fn limits_wanted(&self) -> bool {
+        self.limits_open && self.gauge_wanted() && self.limits_last.is_some()
+    }
+
+    /// Move the numbers card beside the gauge where that is now
+    fn place_limits(&self) {
+        let Some(screen) = main_screen(self.mtm) else { return };
+        let (g, b, v) = (self.gauge_panel.frame(), self.limits_panel.frame().size, screen.visibleFrame());
+        let (x, y) = limits_place(
+            (g.origin.x, g.origin.y, g.size.width, g.size.height),
+            (b.width, b.height),
+            (v.origin.x, v.origin.y, v.size.width, v.size.height),
+        );
+        self.limits_panel.setFrameOrigin(NSPoint::new(x, y));
+    }
+
+    /// Show or hide the numbers card to match `limits_wanted`. It fades in to the corner's shared
+    /// alpha, and fades out when it is closed; it goes at once when the gauge goes, and under
+    /// Reduce Motion. While it is up, `update_alpha` owns its alpha.
+    fn update_limits(&mut self) {
+        let panel = &self.limits_panel;
+        if self.limits_wanted() {
+            self.place_limits();
+            if self.limits_shown {
+                return;
+            }
+            self.limits_shown = true;
+            self.limits_gen.set(self.limits_gen.get() + 1);
+            let (fades, target) = (!self.reduce_motion, self.alpha);
+            if !panel.isVisible() {
+                panel.setAlphaValue(if fades { 0.0 } else { target });
+                panel.orderFrontRegardless();
+            }
+            if fades {
+                let w = panel.clone();
+                fade(move || w.animator().setAlphaValue(target), None);
+            } else {
+                panel.setAlphaValue(target);
+            }
+        } else if self.limits_shown {
+            self.limits_shown = false;
+            let gen = self.limits_gen.get() + 1;
+            self.limits_gen.set(gen);
+            if !self.reduce_motion && self.gauge_wanted() {
+                let (w, p, g) = (panel.clone(), panel.clone(), self.limits_gen.clone());
+                fade(
+                    move || w.animator().setAlphaValue(0.0),
+                    Some(Box::new(move || {
+                        if g.get() == gen {
+                            p.orderOut(None);
+                        }
+                    })),
+                );
+            } else {
+                panel.orderOut(None);
+            }
         }
     }
 
@@ -1577,6 +2184,8 @@ impl Drop for Corner {
         self.cancel_timer();
         self.pet_panel.orderOut(None);
         self.tray_panel.orderOut(None);
+        self.gauge_panel.orderOut(None);
+        self.limits_panel.orderOut(None);
     }
 }
 
@@ -1617,7 +2226,7 @@ fn layer_png(layer: &CALayer, w: f64, h: f64, scale: f64, path: &str) -> bool {
         return false;
     };
     let ctx: CFRetained<CGContext> = unsafe { CFRetained::from_raw(raw) };
-    CGContext::set_rgb_fill_color(Some(&ctx), 0.32, 0.36, 0.42, 1.0);
+    CGContext::set_rgb_fill_color(Some(&ctx), BACKDROP[0], BACKDROP[1], BACKDROP[2], 1.0);
     CGContext::fill_rect(Some(&ctx), CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(pw as f64, ph as f64)));
     CGContext::scale_ctm(Some(&ctx), scale, scale);
     layer.renderInContext(&ctx);
@@ -1626,25 +2235,77 @@ fn layer_png(layer: &CALayer, w: f64, h: f64, scale: f64, path: &str) -> bool {
     write_png(&rep, path)
 }
 
-/// A view on a dark backdrop (16 pt around it), as it looks on a dark desktop
-fn view_png(view: &NSView, path: &str, mtm: MainThreadMarker) -> bool {
+/// The mid-grey behind the layer pictures
+const BACKDROP: [f64; 3] = [0.32, 0.36, 0.42];
+
+/// A view drawn on `backdrop` (`pad` points around it), as it looks on a dark desktop. The view
+/// is left without a superview.
+fn view_bitmap(view: &NSView, pad: f64, backdrop: [f64; 3], mtm: MainThreadMarker) -> Option<Retained<NSBitmapImageRep>> {
     use objc2_app_kit::{NSAppearance, NSAppearanceCustomization, NSAppearanceNameDarkAqua};
-    let pad = 16.0;
     let s = view.frame().size;
     let root = NSView::initWithFrame(NSView::alloc(mtm), ns_rect(0.0, 0.0, s.width + 2.0 * pad, s.height + 2.0 * pad));
     root.setWantsLayer(true);
     if let Some(l) = root.layer() {
-        l.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(0.1, 0.12, 0.17, 1.0).CGColor()));
+        l.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(backdrop[0], backdrop[1], backdrop[2], 1.0).CGColor()));
     }
     unsafe { root.setAppearance(NSAppearance::appearanceNamed(NSAppearanceNameDarkAqua).as_deref()) };
     view.setFrameOrigin(NSPoint::new(pad, pad));
     root.addSubview(view);
     root.layoutSubtreeIfNeeded();
-    let Some(rep) = root.bitmapImageRepForCachingDisplayInRect(root.bounds()) else { return false };
-    root.cacheDisplayInRect_toBitmapImageRep(root.bounds(), &rep);
-    let ok = write_png(&rep, path);
+    let rep = root.bitmapImageRepForCachingDisplayInRect(root.bounds());
+    if let Some(rep) = &rep {
+        root.cacheDisplayInRect_toBitmapImageRep(root.bounds(), rep);
+    }
     view.removeFromSuperview();
-    ok
+    rep
+}
+
+/// A view on a dark backdrop (16 pt around it), as it looks on a dark desktop
+fn view_png(view: &NSView, path: &str, mtm: MainThreadMarker) -> bool {
+    view_bitmap(view, 16.0, [0.1, 0.12, 0.17], mtm).is_some_and(|rep| write_png(&rep, path))
+}
+
+/// The corner as it is placed, in one picture at `scale`x on the mid-grey backdrop: the pet, the
+/// gauge beside it and, with `card`, the numbers card where it goes when open
+fn scene_png(c: &Corner, card: bool, alpha: f64, scale: f64, path: &str, mtm: MainThreadMarker) -> bool {
+    let (p, g, l) = (c.pet_panel.frame(), c.gauge_panel.frame(), c.limits_panel.frame());
+    let frames: &[NSRect] = if card { &[p, g, l] } else { &[p, g] };
+    let margin = 6.0;
+    let x0 = frames.iter().map(|f| f.origin.x).fold(f64::MAX, f64::min) - margin;
+    let y0 = frames.iter().map(|f| f.origin.y).fold(f64::MAX, f64::min) - margin;
+    let x1 = frames.iter().map(|f| f.origin.x + f.size.width).fold(f64::MIN, f64::max) + margin;
+    let y1 = frames.iter().map(|f| f.origin.y + f.size.height).fold(f64::MIN, f64::max) + margin;
+    let (pw, ph) = (((x1 - x0) * scale) as usize, ((y1 - y0) * scale) as usize);
+    let Some(space) = CGColorSpace::new_device_rgb() else { return false };
+    let Some(raw) = (unsafe { CGBitmapContextCreate(std::ptr::null_mut(), pw, ph, 8, pw * 4, Some(&space), PREMULTIPLIED_LAST) })
+    else {
+        return false;
+    };
+    let ctx: CFRetained<CGContext> = unsafe { CFRetained::from_raw(raw) };
+    CGContext::set_rgb_fill_color(Some(&ctx), BACKDROP[0], BACKDROP[1], BACKDROP[2], 1.0);
+    CGContext::fill_rect(Some(&ctx), CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(pw as f64, ph as f64)));
+    CGContext::scale_ctm(Some(&ctx), scale, scale);
+    // As solid as `alpha`, like the panels on screen
+    CGContext::set_alpha(Some(&ctx), alpha);
+    unsafe { CGContext::begin_transparency_layer(Some(&ctx), None) };
+    if card {
+        let Some(view) = c.limits_panel.contentView() else { return false };
+        let rep = view_bitmap(&view, 0.0, BACKDROP, mtm);
+        c.limits_panel.setContentView(Some(&view));
+        let Some(img) = rep.and_then(|r| r.CGImage()) else { return false };
+        let at = CGRect::new(CGPoint::new(l.origin.x - x0, l.origin.y - y0), CGSize::new(l.size.width, l.size.height));
+        CGContext::draw_image(Some(&ctx), at, Some(&img));
+    }
+    for (layer, f) in [(&c.root, p), (&c.gauge_root, g)] {
+        CGContext::save_g_state(Some(&ctx));
+        CGContext::translate_ctm(Some(&ctx), f.origin.x - x0, f.origin.y - y0);
+        layer.renderInContext(&ctx);
+        CGContext::restore_g_state(Some(&ctx));
+    }
+    CGContext::end_transparency_layer(Some(&ctx));
+    let Some(img) = CGBitmapContextCreateImage(Some(&ctx)) else { return false };
+    let rep = NSBitmapImageRep::initWithCGImage(NSBitmapImageRep::alloc(), &img);
+    write_png(&rep, path)
 }
 
 fn sample_row(kind: RowKind, title: &str, body: &str) -> Row {
@@ -1662,9 +2323,10 @@ fn sample_row(kind: RowKind, title: &str, body: &str) -> Row {
     }
 }
 
-/// Look check: the pet in each animation and the tray with sample rows, to
-/// `<prefix>-pet-<anim>-<n>.png`, `<prefix>-tray.png` and `<prefix>-tray-many.png`. No server, no
-/// sessions, no stored settings.
+/// Look check: the pet in each animation, the tray with sample rows, the limits gauge beside the
+/// pet and the numbers card, to `<prefix>-pet-<anim>-<n>.png`, `<prefix>-tray.png`,
+/// `<prefix>-tray-many.png`, `<prefix>-gauge-*.png` and `<prefix>-limits*.png`. No server, no
+/// sessions, no stored settings, no limit files.
 pub fn snapshot(mtm: MainThreadMarker, prefix: &str) -> i32 {
     use winter_claude::tray::RowRequest;
     let delegate = Delegate::new(mtm, Default::default());
@@ -1729,6 +2391,36 @@ pub fn snapshot(mtm: MainThreadMarker, prefix: &str) -> i32 {
                 }
             }
             c.set_badge(0, None);
+
+            // The gauge beside the resting pet, at 4x like the badge: one bar per running limit.
+            // Placed by hand: a snapshot orders no panel in.
+            c.place_pet();
+            let bar = |percent: f64| GaugeBar { percent, level: limits::level(percent) };
+            let gauges: [(&str, &[f64]); 4] = [("low", &[35.0]), ("mid", &[36.0, 54.0]), ("hot", &[93.0, 100.0, 78.0]), ("none", &[0.0])];
+            let mut count = |done: bool| if done { ok += 1 } else { failed += 1 };
+            for (name, percents) in gauges {
+                c.set_gauge(&percents.iter().map(|p| bar(*p)).collect::<Vec<_>>());
+                // The badge too on one of them, to see the two side by side
+                c.set_badge(if name == "hot" { 3 } else { 0 }, Some(RowKind::Permission));
+                count(scene_png(&c, false, 1.0, 4.0, &format!("{prefix}-gauge-{name}.png"), mtm));
+            }
+            c.set_badge(0, None);
+            // At rest: see-through
+            c.set_gauge(&[bar(36.0), bar(54.0)]);
+            count(scene_png(&c, false, REST_ALPHA, 4.0, &format!("{prefix}-gauge-rest.png"), mtm));
+            // With the numbers card open, where it goes
+            let line = |label: &str, percent: f64, note: &str| limits::Line {
+                label: label.into(),
+                percent,
+                level: limits::level(percent),
+                note: note.into(),
+            };
+            c.set_limits(&limits::View {
+                lines: vec![line("Week", 36.0, "resets in 1d 9h"), line("Fable", 54.0, "resets in 1d 9h")],
+                footnote: Some("Fable as of 2h ago".into()),
+            });
+            c.place_limits();
+            count(scene_png(&c, true, 1.0, 3.0, &format!("{prefix}-gauge-open.png"), mtm));
         }
         None => {
             eprintln!("no pet art found (run Scripts/bundle.sh); the pet pictures are skipped");
@@ -1801,6 +2493,30 @@ pub fn snapshot(mtm: MainThreadMarker, prefix: &str) -> i32 {
         (sample_row(RowKind::Working, "kb vault", "Reading `now.md`"), 208, st, ph),
     ];
     count(shoot(&mut c, &many, "tray-many"));
+
+    // The numbers card: both windows, near the limits, old numbers, one window, nothing known
+    let line = |label: &str, percent: f64, note: &str| limits::Line {
+        label: label.into(),
+        percent,
+        level: limits::level(percent),
+        note: note.into(),
+    };
+    let cards = [
+        ("limits", vec![line("5h", 42.0, "resets in 2h 10m"), line("Week", 24.0, "resets in 1d 9h")], None),
+        ("limits-hot", vec![line("5h", 93.0, "resets in 48m"), line("Week", 78.0, "resets in 23h 59m")], None),
+        ("limits-old", vec![line("5h", 2.0, "resets in 1h 5m"), line("Week", 100.0, "resets in 4d")], Some("as of 3h ago")),
+        ("limits-one", vec![line("Week", 35.0, "resets in 1d 0h")], None),
+        ("limits-none", vec![], Some(limits::NO_DATA)),
+    ];
+    for (name, lines, footnote) in cards {
+        c.set_limits(&limits::View { lines, footnote: footnote.map(str::to_string) });
+        let Some(view) = c.limits_panel.contentView() else {
+            count(false);
+            continue;
+        };
+        count(view_png(&view, &format!("{prefix}-{name}.png"), mtm));
+        c.limits_panel.setContentView(Some(&view));
+    }
 
     if failed == 0 && ok > 0 {
         0
@@ -2004,6 +2720,129 @@ mod tests {
         assert_eq!(tray_place(150.0, vis).1, 150.0 + TRAY_LIFT);
         // Dock on the right (visible frame 1380 wide): the right edge comes in with it
         assert_eq!(tray_place(70.0, (0.0, 0.0, 1380.0, 875.0)).0, 1380.0 - TRAY_MARGIN - TRAY_W);
+    }
+
+    /// The gauge's pixels as text rows: '.' clear, '#' ink, 'o' lit, '-' unlit
+    fn gauge_rows(lit: &[usize]) -> Vec<String> {
+        let (w, _, px) = gauge_pixels(lit);
+        px.chunks(w).map(|r| r.iter().map(|p| match *p { PX_INK => '#', PX_FILL => 'o', PX_UNLIT => '-', _ => '.' }).collect()).collect()
+    }
+
+    /// One bar's five rows with `lit` of its ten two-pixel cells lit
+    fn bar_rows(lit: usize) -> Vec<String> {
+        let edge = format!(".{}.", "#".repeat(20));
+        let cells = format!("#{}{}#", "o".repeat(2 * lit), "-".repeat(20 - 2 * lit));
+        vec![edge.clone(), cells.clone(), cells.clone(), cells, edge]
+    }
+
+    #[test]
+    fn the_gauge_is_outlined_bars_of_ten_cells() {
+        let clear = vec![".".repeat(22)];
+        // One bar, empty (0%): 22 x 5, cut corners, the outline, every cell unlit
+        let (w, h, px) = gauge_pixels(&[0]);
+        assert_eq!((w, h, px.len()), (22, 5, 110));
+        assert_eq!(gauge_rows(&[0])[0], ".####################.");
+        assert_eq!(gauge_rows(&[0])[1], "#--------------------#");
+        assert_eq!(gauge_rows(&[0]), bar_rows(0));
+        // 35%: four of the ten cells, each two pixels wide and three high
+        assert_eq!(limits::cells(35.0, GAUGE_CELLS), 4);
+        assert_eq!(gauge_rows(&[4])[2], "#oooooooo------------#");
+        // 100%: all ten, and never over the outline
+        assert_eq!(gauge_rows(&[limits::cells(100.0, GAUGE_CELLS)])[3], "#oooooooooooooooooooo#");
+        // Two bars: 22 x 11 with a clear row between them; three: 22 x 17
+        assert_eq!(gauge_pixels(&[4, 5]).1, 11);
+        assert_eq!(gauge_rows(&[4, 5]), [bar_rows(4), clear.clone(), bar_rows(5)].concat());
+        assert_eq!(gauge_pixels(&[9, 10, 8]).1, 17);
+        assert_eq!(gauge_rows(&[9, 10, 8]), [bar_rows(9), clear.clone(), bar_rows(10), clear, bar_rows(8)].concat());
+    }
+
+    #[test]
+    fn the_gauge_takes_each_bars_level_colour() {
+        use winter_claude::tray::RowKind::{Done, Failed, Permission};
+        let rgb = |k| rowlook::accent(k).map(to8);
+        let (w, _, art) = gauge_rgba(&[(3, Level::Warm), (10, Level::Hot), (1, Level::Ok)]);
+        let at = |x: usize, y: usize| art[y * w + x];
+        assert_eq!(at(0, 0)[3], 0, "the cut corner is clear");
+        assert_eq!(at(0, 5)[3], 0, "so is the row between the bars");
+        assert_eq!(at(1, 0), [BADGE_INK[0], BADGE_INK[1], BADGE_INK[2], 255], "the badge's ink");
+        assert_eq!(at(1, 1)[..3], rgb(Permission), "top bar, lit: amber");
+        assert_eq!(at(7, 2)[..3], GAUGE_UNLIT, "top bar, unlit");
+        assert_eq!(at(20, 8)[..3], rgb(Failed), "second bar, lit: red");
+        assert_eq!(at(2, 13)[..3], rgb(Done), "third bar, lit: green");
+    }
+
+    #[test]
+    fn the_gauge_redraws_for_cells_and_levels_only() {
+        let bar = |percent: f64| GaugeBar { percent, level: limits::level(percent) };
+        assert_eq!(gauge_key(&[bar(41.0), bar(0.0)]), gauge_key(&[bar(44.0), bar(0.0)]), "same four cells");
+        assert_ne!(gauge_key(&[bar(44.0), bar(0.0)]), gauge_key(&[bar(46.0), bar(0.0)]), "a fifth cell");
+        assert_eq!(gauge_key(&[bar(0.0), bar(100.0)]), vec![(0, Level::Ok), (10, Level::Hot)]);
+        assert_ne!(gauge_key(&[bar(36.0)]), gauge_key(&[bar(36.0), bar(36.0)]));
+    }
+
+    #[test]
+    fn a_point_is_in_a_rectangle_up_to_its_far_edges() {
+        let pet = (1612.0, 0.0, 94.0, 89.0);
+        assert!(point_in((1612.0, 0.0), pet));
+        assert!(point_in((1700.0, 88.5), pet));
+        assert!(!point_in((1706.0, 40.0), pet), "the right edge is outside");
+        assert!(!point_in((1611.9, 40.0), pet));
+        assert!(!point_in((1650.0, 89.0), pet));
+    }
+
+    #[test]
+    fn the_corner_is_solid_while_held_and_for_a_while_after_a_wake() {
+        // Held (the pointer on it, or an answer waited for): solid, whatever the clock says
+        assert_eq!(target_alpha(true, 100.0, 0.0), 1.0);
+        // Not held: solid until the wake runs out, then at rest
+        assert_eq!(target_alpha(false, 100.0, 100.0 + AWAKE_FOR), 1.0);
+        assert_eq!(target_alpha(false, 107.9, 108.0), 1.0);
+        assert_eq!(target_alpha(false, 108.0, 108.0), REST_ALPHA);
+        assert_eq!(target_alpha(false, 0.0, 0.0), REST_ALPHA, "never woken");
+    }
+
+    #[test]
+    fn the_resting_body_box_ignores_stray_pixels() {
+        // 20 x 20: a stray pixel at the top, a body from x 4..14 at y 5..18, arms out to x 0..19 at y 10
+        let (w, h) = (20usize, 20usize);
+        let mut a = vec![0u8; w * h];
+        a[2 * w + 17] = 255;
+        for y in 5..18 {
+            for x in 4..14 {
+                a[y * w + x] = 255;
+            }
+        }
+        for x in 0..19 {
+            a[10 * w + x] = 255;
+        }
+        assert_eq!(body_box(&a, w, h), Some((0, 5, 19, 18)));
+        assert_eq!(body_box(&vec![0u8; w * h], w, h), None);
+    }
+
+    #[test]
+    fn the_gauge_stands_left_of_the_resting_body_inside_the_visible_frame() {
+        let vis = (0.0, 0.0, 1440.0, 875.0);
+        // Body at x 1340, 60 high from y 20: the gauge is 6 pt left of it, centred on its height
+        assert_eq!(gauge_place((1340.0, 20.0, 50.0, 60.0), (36.0, 27.0), 6.0, vis), (1298.0, 37.0));
+        // Whole points
+        assert_eq!(gauge_place((1340.3, 20.0, 50.0, 60.0), (38.0, 29.0), 6.25, vis), (1296.0, 36.0));
+        // No room on the left (a Dock there): it stops at the visible frame's left edge
+        assert_eq!(gauge_place((90.0, 20.0, 50.0, 60.0), (36.0, 27.0), 6.0, (70.0, 0.0, 1370.0, 875.0)), (70.0, 37.0));
+        // The pet stands behind a Dock at the bottom: the gauge stays above the Dock
+        assert_eq!(gauge_place((1340.0, 0.0, 50.0, 60.0), (36.0, 27.0), 6.0, (0.0, 80.0, 1440.0, 795.0)), (1298.0, 80.0));
+    }
+
+    #[test]
+    fn the_numbers_card_sits_left_of_the_gauge_inside_the_visible_frame() {
+        let vis = (0.0, 0.0, 1440.0, 875.0);
+        // Left of the gauge by the gap, bottoms level
+        assert_eq!(limits_place((1298.0, 37.0, 36.0, 27.0), (250.0, 56.0), vis), (1298.0 - LIMITS_GAP - 250.0, 37.0));
+        // No room on the left (a Dock there takes 70 pt): it stops at the visible frame's left edge
+        assert_eq!(limits_place((200.0, 40.0, 36.0, 27.0), (250.0, 56.0), (70.0, 0.0, 1370.0, 875.0)), (70.0, 40.0));
+        // The gauge is below the visible frame: the card stays inside it
+        assert_eq!(limits_place((1300.0, 0.0, 36.0, 27.0), (250.0, 56.0), (0.0, 80.0, 1440.0, 795.0)), (1044.0, 80.0));
+        // Never past the right or the top either
+        assert_eq!(limits_place((1700.0, 900.0, 36.0, 27.0), (250.0, 56.0), vis), (1190.0, 819.0));
     }
 
     #[test]

@@ -47,6 +47,8 @@ pub enum MenuAction {
     ClearSnow,
     Preferences,
     Quit,
+    /// Switch the pet's hover on or off
+    TogglePetHover,
     /// Jump to the n-th Claude Code session in the menu
     ClaudeSession(usize),
     None,
@@ -70,6 +72,7 @@ impl MenuAction {
             MenuAction::ClearSnow => 7,
             MenuAction::Preferences => 8,
             MenuAction::Quit => 9,
+            MenuAction::TogglePetHover => 10,
             MenuAction::None => 0,
         }
     }
@@ -86,6 +89,7 @@ impl MenuAction {
             7 => MenuAction::ClearSnow,
             8 => MenuAction::Preferences,
             9 => MenuAction::Quit,
+            10 => MenuAction::TogglePetHover,
             100..=199 => MenuAction::Theme(i),
             200..=299 => MenuAction::Weather(i),
             300..=399 => MenuAction::Companion(i),
@@ -373,6 +377,7 @@ impl App {
         self.claude_drain();
         self.claude.prune();
         self.claude.settle(&self.settings);
+        self.claude.poll_limits();
         self.update_status_title();
         self.refresh_suspended();
         // A display change that arrived while the app was busy
@@ -664,7 +669,19 @@ impl App {
         menu.addItem(&self.item("Clear Snow", MenuAction::ClearSnow, "c", false));
         menu.addItem(&sep());
         self.menu_sessions.clear();
-        if self.claude.listening() {
+        // The plan's limits, read again now so the line is current each time the menu opens.
+        // Without Claude Code connected it shows only once there are numbers.
+        self.claude.poll_limits();
+        let listening = self.claude.listening();
+        let limits = listening || self.claude.has_limits();
+        if limits {
+            let line = self.item(&self.claude.limits_menu_line(), MenuAction::None, "", false);
+            unsafe { line.setAction(None) };
+            line.setEnabled(false);
+            menu.addItem(&line);
+        }
+        if listening {
+            menu.addItem(&self.item("Pet Wakes on Hover", MenuAction::TogglePetHover, "", self.settings.claude_pet_hover));
             let header = self.item("Claude Sessions", MenuAction::None, "", false);
             unsafe { header.setAction(None) };
             header.setEnabled(false);
@@ -682,6 +699,8 @@ impl App {
                 menu.addItem(&it);
             }
             self.menu_sessions = list.iter().take(100).map(|s| s.id.clone()).collect();
+        }
+        if limits {
             menu.addItem(&sep());
         }
         menu.addItem(&self.item("Preferences…", MenuAction::Preferences, ",", false));
@@ -734,6 +753,10 @@ impl App {
                 if let Some(id) = self.menu_sessions.get(i) {
                     self.claude.jump(id);
                 }
+                return;
+            }
+            MenuAction::TogglePetHover => {
+                self.toggle_pet_hover();
                 return;
             }
             MenuAction::None => return,
@@ -836,13 +859,28 @@ impl App {
         self.claude.corner_hover(inside);
     }
 
+    /// The pointer entered or left the limits gauge
+    pub fn claude_gauge_hover(&mut self, inside: bool) {
+        self.claude.gauge_hover(inside);
+    }
+
     /// A click on the pet: folds or unfolds the tray
     pub fn claude_pet_clicked(&mut self) {
         self.settings.claude_tray_folded = !self.settings.claude_tray_folded;
         self.save();
         let s = self.settings.clone();
         self.claude.apply_settings(&s);
+        self.claude.corner.wake();
         self.refresh_preferences();
+    }
+
+    /// A click on the limits gauge: opens or closes the numbers card beside it
+    pub fn claude_limits_clicked(&mut self) {
+        self.settings.claude_limits_open = !self.settings.claude_limits_open;
+        self.save();
+        let s = self.settings.clone();
+        self.claude.apply_settings(&s);
+        self.claude.corner.wake();
     }
 
     /// The pointer entered or left a tray row; `row_no` is the number in the row's tags
@@ -851,8 +889,25 @@ impl App {
     }
 
     pub fn claude_hot_key(&mut self, key: u32) {
+        if key == super::hotkeys::TOGGLE_HOVER {
+            self.toggle_pet_hover();
+            return;
+        }
         self.claude.hot_key(key);
         self.update_status_title();
+    }
+
+    /// Switch between the pet's two modes (the hot key, or the menu item): the pointer on the pet
+    /// or gauge turns them solid, or only news does.
+    fn toggle_pet_hover(&mut self) {
+        let mut s = self.settings.clone();
+        s.claude_pet_hover = !s.claude_pet_hover;
+        let on = s.claude_pet_hover;
+        self.set_settings(s);
+        // Switched on: solid for a moment in answer. Switched off: it goes to rest at once.
+        if on {
+            self.claude.corner.wake();
+        }
     }
 
     /// The number of sessions that wait for the user, beside the menu-bar icon
