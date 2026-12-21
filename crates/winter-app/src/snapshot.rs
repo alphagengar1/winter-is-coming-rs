@@ -1,15 +1,20 @@
-//! Picture-taking mode: `--snapshot DIR [name ...] [--settings FILE]`.
+//! Picture-taking mode: `--snapshot DIR [name ...] [--settings FILE] [--scale N]`.
 //!
 //! Runs a scripted scene through the real model for a fixed number of steps, draws one frame with the
 //! real Metal shaders into a texture (nothing goes on screen), lays it over a made-up desktop and
 //! writes `DIR/<name>.png`. The same build and the same scene give the same file, byte for byte, so
 //! two builds can be compared picture by picture.
 //!
-//! To add a scene, add one entry to [`scenes`].
+//! To add a scene, add one entry to [`scenes`]. Every season other than winter gets its three
+//! scenes from its own numbers ([`season_scenes`]), so a new season needs no change here.
+//!
+//! `--scale N` writes each picture N times as large, every pixel a square of N by N, as
+//! `DIR/<name>@Nx.png`, to see exactly what was drawn. The hash that is printed is always that of
+//! the picture at its real size.
 
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
-use winter_core::{AppSettings, DisplayInfo, Rect, SnowPreset, Theme, VanishDecision, WindowInfo};
+use winter_core::{AppSettings, DisplayInfo, Rect, Season, SnowPreset, Theme, VanishDecision, WindowInfo};
 
 use crate::model::{CursorScript, Environment, Host, SnowModel};
 
@@ -98,7 +103,52 @@ pub fn scenes(saved: Option<&AppSettings>) -> Vec<Scene> {
     if let Some(s) = saved {
         list.push(Scene::new("winter-saved", s.clone(), 150.0, 15));
     }
+    for season in Season::ALL {
+        list.extend(season_scenes(season));
+    }
     list
+}
+
+/// The names of a season's three scenes: the season itself, on a light desktop, and with full heaps
+fn season_names(season: Season) -> Option<[&'static str; 3]> {
+    Some(match season {
+        Season::None | Season::Winter => return None,
+        Season::Autumn => ["autumn", "autumn-light", "autumn-heap"],
+        Season::Spring => ["spring", "spring-light", "spring-heap"],
+        Season::Summer => ["summer", "summer-light", "summer-heap"],
+        Season::Rain => ["rain", "rain-light", "rain-heap"],
+        Season::Confetti => ["confetti", "confetti-light", "confetti-heap"],
+        Season::Halloween => ["halloween", "halloween-light", "halloween-heap"],
+        Season::Valentines => ["valentines", "valentines-light", "valentines-heap"],
+        Season::NewYear => ["new-year", "new-year-light", "new-year-heap"],
+    })
+}
+
+/// How long the heap scene runs, at twice the usual amount: long enough for every heap to fill
+const HEAP_SECONDS: f64 = 900.0;
+
+/// The three scenes of a season other than winter, all on the usual desktop with that season
+/// picked and its lights on: after two and a half minutes on a dark desktop, the same on a light
+/// desktop, and after a long, thick fall, when the heaps are full. Nothing here is written for one
+/// season: what falls, how it piles and which lights hang come from the season's own numbers.
+/// Winter and "no season" have none (winter's scenes are listed by hand above).
+fn season_scenes(season: Season) -> Vec<Scene> {
+    let Some([plain, light, heap]) = season_names(season) else { return Vec::new() };
+    let mut settings = AppSettings { season, ..AppSettings::default() };
+    if let Some(tuning) = settings.season_tuning.get_mut(season) {
+        tuning.lights = true;
+    }
+    let mut thick = settings.clone();
+    if let Some(tuning) = thick.season_tuning.get_mut(season) {
+        tuning.amount = 2.0;
+    }
+    // Seeds from 100 up, three to a season, clear of winter's
+    let seed = 100 + 3 * season.index() as u64;
+    vec![
+        Scene::new(plain, settings.clone(), 150.0, seed),
+        Scene { light: true, ..Scene::new(light, settings, 150.0, seed + 1) },
+        Scene::new(heap, thick, HEAP_SECONDS, seed + 2),
+    ]
 }
 
 /// A desktop that never changes: the scene's windows and Dock, nobody at the keyboard
@@ -248,6 +298,24 @@ impl Picture {
         }
     }
 
+    /// The same picture `n` times as large, every pixel a square of `n` by `n`: no smoothing
+    pub fn enlarged(&self, n: usize) -> Picture {
+        let n = n.max(1);
+        let mut rgba = Vec::with_capacity(self.rgba.len() * n * n);
+        for row in self.rgba.chunks_exact(self.width * 4) {
+            let start = rgba.len();
+            for px in row.chunks_exact(4) {
+                for _ in 0..n {
+                    rgba.extend_from_slice(px);
+                }
+            }
+            for _ in 1..n {
+                rgba.extend_from_within(start..start + self.width * n * 4);
+            }
+        }
+        Picture { width: self.width * n, height: self.height * n, rgba }
+    }
+
     /// FNV-1a, 64 bit, over every byte
     pub fn fnv1a64(&self) -> u64 {
         self.rgba.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x0000_0100_0000_01b3))
@@ -356,13 +424,24 @@ mod metal {
         Ok(p)
     }
 
+    /// The most `--scale` takes: at 8 a 1440 x 900 picture is already a 330 MB file
+    const MAX_SCALE: usize = 8;
+
     /// The `--snapshot` mode. Returns the exit code: 0 done, 1 a picture failed, 2 bad arguments.
     pub fn run(args: &[String]) -> i32 {
         let (mut dir, mut names, mut settings_file) = (None, Vec::new(), None);
+        let mut scale = 1usize;
         let mut it = args.iter().skip(1);
         while let Some(a) = it.next() {
             match a.as_str() {
                 "--snapshot" => {}
+                "--scale" => match it.next().and_then(|n| n.parse::<usize>().ok()) {
+                    Some(n) if (1..=MAX_SCALE).contains(&n) => scale = n,
+                    _ => {
+                        eprintln!("snapshot: --scale needs a whole number from 1 to {MAX_SCALE}");
+                        return 2;
+                    }
+                },
                 "--settings" => match it.next() {
                     Some(f) => settings_file = Some(f.as_str()),
                     None => {
@@ -379,7 +458,7 @@ mod metal {
             }
         }
         let Some(dir) = dir else {
-            eprintln!("usage: winter-is-coming --snapshot DIR [name ...] [--settings FILE]");
+            eprintln!("usage: winter-is-coming --snapshot DIR [name ...] [--settings FILE] [--scale N]");
             return 2;
         };
         let saved = match settings_file {
@@ -402,9 +481,16 @@ mod metal {
         }
         let mut code = 0;
         for scene in all.iter().filter(|s| names.is_empty() || names.contains(&s.name)) {
-            let path = Path::new(dir).join(format!("{}.png", scene.name));
+            // Enlarged pictures get their own name, so they never replace the real-size ones
+            let file = if scale == 1 { format!("{}.png", scene.name) } else { format!("{}@{scale}x.png", scene.name) };
+            let path = Path::new(dir).join(file);
             let written = picture(scene).and_then(|p| {
-                let png = winter_render::png::encode_rgba(p.width as u32, p.height as u32, &p.rgba);
+                let png = if scale == 1 {
+                    winter_render::png::encode_rgba(p.width as u32, p.height as u32, &p.rgba)
+                } else {
+                    let big = p.enlarged(scale);
+                    winter_render::png::encode_rgba(big.width as u32, big.height as u32, &big.rgba)
+                };
                 std::fs::write(&path, png).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
                 Ok(p)
             });
@@ -437,10 +523,61 @@ mod tests {
         let list = scenes(None);
         assert!(list.iter().all(|s| s.name != "winter-saved"));
         let list = scenes(Some(&AppSettings::default()));
-        assert_eq!(list.last().map(|s| s.name), Some("winter-saved"));
+        assert_eq!(list.iter().filter(|s| s.name == "winter-saved").count(), 1);
         for (i, a) in list.iter().enumerate() {
             assert!(list[i + 1..].iter().all(|b| b.name != a.name), "{} twice", a.name);
         }
+    }
+
+    #[test]
+    fn winter_scenes_come_first_and_are_as_they_were() {
+        let list = scenes(Some(&AppSettings::default()));
+        let names: Vec<&str> = list.iter().take(5).map(|s| s.name).collect();
+        assert_eq!(names, ["winter-gentle", "winter-storm", "winter-light", "winter-festive", "winter-saved"]);
+        let seeds: Vec<u64> = list.iter().take(5).map(|s| s.seed).collect();
+        assert_eq!(seeds, [11, 12, 13, 14, 15]);
+        assert!(list.iter().take(5).all(|s| s.settings.season == Season::Winter));
+        assert_eq!(list[0].settings, AppSettings::default());
+    }
+
+    #[test]
+    fn every_other_season_has_three_scenes_made_from_its_numbers() {
+        let list = scenes(None);
+        for season in Season::ALL {
+            let mine: Vec<&Scene> = list.iter().filter(|s| s.settings.season == season).collect();
+            if matches!(season, Season::None | Season::Winter) {
+                assert!(season_scenes(season).is_empty());
+                continue;
+            }
+            assert_eq!(mine.len(), 3, "{season:?}");
+            let base = season.display_name().to_lowercase().replace("'s day", "s").replace(' ', "-");
+            let names: Vec<String> = mine.iter().map(|s| s.name.to_string()).collect();
+            assert_eq!(names, [base.clone(), format!("{base}-light"), format!("{base}-heap")]);
+            assert_eq!((mine[0].light, mine[1].light, mine[2].light), (false, true, false));
+            for s in &mine {
+                // The usual desktop, the season's lights on, and what the model will run on
+                assert_eq!((s.windows.len(), s.dock.is_some(), s.size), (2, true, (1440.0, 900.0)));
+                let run = winter_seasons::effective_settings(&s.settings);
+                assert_eq!(run.lights, winter_seasons::spec(season).lights);
+            }
+            assert_eq!((mine[0].seconds, mine[1].seconds), (150.0, 150.0));
+            assert!(mine[2].seconds > 4.0 * mine[0].seconds && mine[2].settings.season_tuning.get(season).amount == 2.0);
+        }
+        assert!(list.iter().any(|s| s.name == "new-year") && list.iter().any(|s| s.name == "valentines-heap"));
+    }
+
+    #[test]
+    fn enlarging_repeats_every_pixel() {
+        let mut p = Picture::filled(2, 1, [10, 20, 30]);
+        p.rgba[4..7].copy_from_slice(&[200, 100, 50]);
+        let big = p.enlarged(3);
+        assert_eq!((big.width, big.height), (6, 3));
+        for y in 0..3 {
+            for x in 0..6 {
+                assert_eq!(px(&big, x, y), if x < 3 { [10, 20, 30, 255] } else { [200, 100, 50, 255] });
+            }
+        }
+        assert_eq!(p.enlarged(1).rgba, p.rgba);
     }
 
     #[test]

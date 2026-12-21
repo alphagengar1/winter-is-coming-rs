@@ -238,13 +238,9 @@ impl SnowModel {
     /// `user` is what the user chose. The model runs on those settings as the season in
     /// `user.season` sees them; a change of season clears the sky and the piles and starts the new one.
     pub fn apply(&mut self, user: &AppSettings) {
-        let s = &winter_seasons::effective_settings(user);
-        if s.season != self.spec.season {
-            self.set_season(s.season);
-        }
-        if self.weather.preset() != s.weather {
-            self.weather.set_preset(s.weather, false); // eases over a few seconds
-        }
+        let s = winter_seasons::effective_settings(user);
+        // The tuning first: a new season fills its sky at once, and must do it with its own
+        // amount and size, not with what the season before was set to
         self.weather.tuning = WeatherTuning {
             density: s.density,
             flake_size: s.flake_size,
@@ -252,14 +248,28 @@ impl SnowModel {
             wind: s.wind,
             accumulation: if s.accumulation { s.accumulation_speed } else { 0.0 },
         };
-        // A season's heaps are a share of the snow maximum (winter: all of it)
+        if s.season != self.spec.season {
+            self.set_season(s.season);
+        }
+        if self.weather.preset() != s.weather {
+            self.weather.set_preset(s.weather, false); // eases over a few seconds
+        }
+        // A season's heaps are a share of the snow maximum (winter: all of it). Never 0: the piles
+        // could not be scaled back up from nothing.
         self.surfaces.set_height_scale(s.max_height * self.spec.pile_height.max(0.05));
-        self.festive.apply_settings(s);
-        self.settings = s.clone();
+        self.festive.apply_settings(&s);
+        self.settings = s;
+    }
+
+    /// Whether anything comes down in the season showing: snow in winter, a season's own pieces
+    /// otherwise. Nothing falls with no season, or in a season that has no pieces.
+    fn falls(&self) -> bool {
+        self.spec.season == Season::Winter || self.spec.fall.is_some()
     }
 
     /// Switch season: what was in the air and on the ground goes at once, every sky starts dropping
     /// the new season's pieces, and the weather takes the season's own. Play Mode is winter's.
+    /// The weather's tuning must already be the new season's (`apply` sees to that).
     fn set_season(&mut self, season: Season) {
         let spec = winter_seasons::spec(season);
         self.spec = spec;
@@ -269,9 +279,10 @@ impl SnowModel {
             self.set_play_mode(false);
         }
         let w = self.weather.effective();
+        let falls = self.falls();
         for d in &mut self.displays {
             d.flakes.set_fall(spec.fall);
-            if season != Season::None {
+            if falls {
                 d.flakes.populate(&d.env, &w, &self.surfaces);
             }
         }
@@ -289,6 +300,7 @@ impl SnowModel {
         self.surfaces.set_displays(list);
         let mut old = std::mem::take(&mut self.displays);
         let w = self.weather.effective();
+        let falls = self.falls();
         for (k, info) in list.iter().enumerate() {
             let mut state = match old.iter().position(|d| d.id == info.id && d.rect == info.rect) {
                 Some(i) => old.swap_remove(i),
@@ -302,7 +314,11 @@ impl SnowModel {
                         s.play.set_display(info.id, info.rect);
                     }
                     s.play.set_enabled(self.play_mode);
-                    if self.time > 0.0 {
+                    // A display that joins in another season drops that season's pieces, not snow
+                    if let Some(fall) = self.spec.fall {
+                        s.flakes.set_fall(Some(fall));
+                    }
+                    if self.time > 0.0 && falls {
                         s.flakes.populate(&s.env, &w, &self.surfaces);
                     }
                     s
@@ -484,7 +500,7 @@ impl SnowModel {
         }
         let density = self.governor.scale() * self.settings.particle_budget;
         let fg = if self.settings.snow_in_front { self.spec.fall.map_or(0.25, |f| f.front) } else { 0.0 };
-        let falling = self.spec.season != Season::None;
+        let falling = self.falls();
         for d in &mut self.displays {
             d.env.density_scale = density;
             d.env.foreground_fraction = fg;
@@ -638,7 +654,7 @@ impl SnowModel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use winter_core::{CursorPreset, TrailStyle};
+    use winter_core::{CursorPreset, LightMode, SeasonTuning, TrailStyle};
 
     /// A desktop with two windows that never change
     pub struct StillHost {
@@ -799,6 +815,132 @@ mod tests {
         assert_eq!(m.weather.preset(), SnowPreset::Storm);
         assert_eq!(m.weather.tuning.accumulation, 0.0);
         assert_eq!(m.surfaces.height_scale(), 0.5);
+    }
+
+    /// The user's settings with Autumn picked and its tuning changed by `tune`
+    fn autumn(tune: impl FnOnce(&mut SeasonTuning)) -> AppSettings {
+        let mut s = AppSettings { season: Season::Autumn, ..AppSettings::default() };
+        tune(s.season_tuning.get_mut(Season::Autumn).unwrap());
+        s
+    }
+
+    fn run(m: &mut SnowModel, h: &mut StillHost, seconds: u32) {
+        for _ in 0..seconds * 60 {
+            m.advance(SnowModel::STEP_DT, h, None);
+        }
+    }
+
+    #[test]
+    fn picking_autumn_swaps_snow_for_leaves_and_back() {
+        let mut h = host();
+        let mut m = SnowModel::new(&display(), &mut h, SnowPreset::Storm, 7, 10.0);
+        let winter = AppSettings { weather: SnowPreset::Storm, ..AppSettings::default() };
+        m.apply(&winter);
+        run(&mut m, &mut h, 40);
+        assert!(m.surfaces.total_area() > 500.0, "snow piled first: {}", m.surfaces.total_area());
+
+        m.apply(&autumn(|_| {}));
+        let spec = winter_seasons::spec(Season::Autumn);
+        let leaves = spec.fall.unwrap();
+        assert_eq!(m.season(), Season::Autumn);
+        // The old snow is gone from the ground and the air, and the sky holds leaves at once
+        assert_eq!((m.surfaces.total_area(), m.powder.count()), (0.0, 0));
+        let sky = &m.displays[0].flakes;
+        assert!(sky.fall().is_some() && sky.count() > 30, "{} leaves", sky.count());
+        assert!(sky.flakes().iter().all(|f| (f.kind as usize) < leaves.pieces.len()));
+        let colours: std::collections::BTreeSet<u8> = sky.flakes().iter().map(|f| f.tint).collect();
+        assert!(colours.len() >= 4, "leaves in mixed colours: {colours:?}");
+        // Leaves heap lower than snow, and they fall in autumn's own weather
+        assert_eq!(m.surfaces.height_scale(), spec.pile_height);
+        assert_eq!(m.weather.override_params(), spec.weather.as_ref());
+        // What belongs to winter is off
+        assert_eq!((m.settings().frost, m.settings().characters, m.play_mode()), (0.0, false, false));
+
+        run(&mut m, &mut h, 60);
+        assert!(m.surfaces.total_area() > 0.0, "leaves heap up");
+        assert!(m.displays[0].flakes.count() > 30);
+
+        // Back to winter: snow again, on bare ground, piling to the full height
+        m.apply(&winter);
+        assert_eq!(m.season(), Season::Winter);
+        assert_eq!(m.surfaces.total_area(), 0.0);
+        let sky = &m.displays[0].flakes;
+        assert!(sky.fall().is_none() && sky.count() > 200, "{} flakes", sky.count());
+        assert!(sky.flakes().iter().all(|f| f.tint == 0));
+        assert_eq!(m.surfaces.height_scale(), 1.0);
+        assert!(m.weather.override_params().is_none());
+        run(&mut m, &mut h, 30);
+        assert!(m.surfaces.total_area() > 300.0);
+    }
+
+    #[test]
+    fn no_season_leaves_the_sky_empty_and_nothing_piles() {
+        let mut h = host();
+        let mut m = SnowModel::new(&display(), &mut h, SnowPreset::Storm, 7, 10.0);
+        run(&mut m, &mut h, 20);
+        m.apply(&AppSettings { season: Season::None, weather: SnowPreset::Storm, ..AppSettings::default() });
+        assert_eq!(m.season(), Season::None);
+        assert_eq!((m.displays[0].flakes.count(), m.powder.count(), m.surfaces.total_area()), (0, 0, 0.0));
+        run(&mut m, &mut h, 30);
+        assert_eq!((m.displays[0].flakes.count(), m.powder.count(), m.surfaces.total_area()), (0, 0, 0.0));
+        // The clock still runs: the Claude status lights are timed by it
+        assert!(m.time() > 49.0);
+        // A display that joins has an empty sky too
+        m.set_displays(&[DisplayInfo::new(1, Rect::new(0.0, 0.0, 1280.0, 760.0)), DisplayInfo::new(2, Rect::new(1280.0, 0.0, 800.0, 600.0))]);
+        run(&mut m, &mut h, 5);
+        assert!(m.displays.iter().all(|d| d.flakes.count() == 0));
+    }
+
+    #[test]
+    fn autumn_tuning_reaches_the_weather() {
+        let mut h = host();
+        let mut m = SnowModel::new(&display(), &mut h, SnowPreset::Gentle, 7, 10.0);
+        // Winter set thin and small, so anything carried over from it would show
+        m.apply(&AppSettings { density: 0.3, flake_size: 0.6, ..AppSettings::default() });
+        let user = autumn(|t| *t = SeasonTuning { amount: 1.8, size: 1.5, speed: 0.6, wind: 1.7, piles: true, lights: true });
+        m.apply(&user);
+        assert_eq!(m.weather.tuning, WeatherTuning { density: 1.8, flake_size: 1.5, fall_speed: 0.6, wind: 1.7, accumulation: 1.0 });
+        let base = winter_seasons::spec(Season::Autumn).weather.unwrap();
+        let now = m.weather.effective();
+        assert_eq!(now.size_scale, 1.5);
+        assert!((now.fall_speed - base.fall_speed * 0.6).abs() < 1e-12);
+        assert!((now.gust - base.gust * 1.7).abs() < 1e-9);
+        assert_eq!(m.settings().lights, LightMode::Harvest);
+
+        // The sky that was filled at the switch already has that amount and that size
+        let sky = &m.displays[0].flakes;
+        let wanted = sky.target_count(&m.displays[0].env, &now);
+        assert!((sky.count() as f64 - wanted).abs() <= 1.0, "{} leaves, the weather wants {wanted:.1}", sky.count());
+        let plain = {
+            let mut other = SnowModel::new(&display(), &mut h, SnowPreset::Gentle, 7, 10.0);
+            other.apply(&autumn(|_| {}));
+            let sky = &other.displays[0].flakes;
+            (sky.count(), sky.flakes().iter().map(|f| f.size).sum::<f64>() / sky.count() as f64)
+        };
+        let mean = sky.flakes().iter().map(|f| f.size).sum::<f64>() / sky.count() as f64;
+        assert!(sky.count() as f64 > 1.6 * plain.0 as f64, "{} leaves against {} at the middle setting", sky.count(), plain.0);
+        assert!(mean > 1.35 * plain.1, "leaves of {mean:.1} px against {:.1} px", plain.1);
+
+        // Piles switched off: leaves still fall and nothing gathers
+        m.apply(&autumn(|t| t.piles = false));
+        assert_eq!(m.weather.tuning.accumulation, 0.0);
+        run(&mut m, &mut h, 40);
+        assert_eq!(m.surfaces.total_area(), 0.0);
+        assert!(m.displays[0].flakes.landed() > 0);
+        assert_eq!(m.settings().lights, LightMode::Off);
+    }
+
+    #[test]
+    fn a_display_that_joins_in_autumn_gets_leaves() {
+        let mut h = host();
+        let mut m = SnowModel::new(&display(), &mut h, SnowPreset::Gentle, 7, 10.0);
+        m.apply(&autumn(|_| {}));
+        run(&mut m, &mut h, 2);
+        m.set_displays(&[DisplayInfo::new(1, Rect::new(0.0, 0.0, 1280.0, 760.0)), DisplayInfo::new(2, Rect::new(1280.0, 0.0, 800.0, 600.0))]);
+        let second = &m.displays[1].flakes;
+        assert!(second.fall().is_some() && second.count() > 10, "{} pieces on the new display", second.count());
+        // Leaves come in several colours; snow has only colour 0
+        assert!(second.flakes().iter().any(|f| f.tint > 0));
     }
 
     #[test]
