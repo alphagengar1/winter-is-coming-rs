@@ -212,8 +212,8 @@ mod demo {
             pile: Some(PileLook {
                 slots: [petal; 4],
                 variants: 1,
-                piece: 7.5,
-                squash: 0.6,
+                piece: 9.0,
+                squash: 0.68,
                 cover: 0.8,
                 tints: 4,
                 dark: pink_dark,

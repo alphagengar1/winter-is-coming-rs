@@ -84,7 +84,13 @@ pile also has a number of its own (from its surface id), so two piles do not loo
   shadow. A piece is also a little darker along its cut edge and its lower side.
 - The row's "visible" flag and the dip at a rounded corner are used exactly as for snow: nothing is
   drawn where a window in front covers the pile, or below the surface.
-- Cost for one pixel: 5 reads of the row of heights and at most 6 of the atlas.
+- Cost for one pixel: 5 reads of the row of heights and at most 6 of the atlas. A pixel under the
+  surface, or in a column a window in front covers, stops after the first two reads.
+- A switch of fill (a season change) marks the frame for a redraw, so a pile that lies still does
+  not keep its old fill. Going back to `piles` gives the snow picture exactly, as if the display
+  had never drawn pieces.
+- If a season's pictures did not fit in the atlas (`NO_SLOT`), its pieces are left out, in the air
+  and in the pile; a pile then shows its bed alone.
 
 Advice for whoever draws the pictures and picks the numbers:
 
@@ -92,7 +98,20 @@ Advice for whoever draws the pictures and picks the numbers:
   way; what is outside that circle can be cut off at the edge of its place.
 - Fill the circle well. A thin picture leaves more of the bed showing.
 - The app draws at one pixel per point, so a lying piece is small: 12 to 16 points long for a leaf,
-  7 to 9 for a petal or confetti. `squash` near 0.6 and `cover` near 0.85 looked right.
+  about 9 for a petal or confetti. `squash` near 0.6 and `cover` near 0.85 looked right.
+- Small round pieces: a petal 7.5 long with `squash` 0.6 is 4.5 points high, and a low pile of them
+  on a window reads as a dashed line. 9 long with `squash` near 0.7 reads as petals. Rounder than
+  that (0.8) and the top row sits on the heap like balls with a gap under some of them.
+- Keep the lying height (`piece` x `squash`) under about 14 points. A piece on top sticks up about
+  half its lying height above the pile, a full pile is 56 points high, and the pile's quad ends 64
+  points above the surface: taller pieces are cut off in a straight line on a full pile.
+- Draw a pile's pictures small, about 16 pixels across. The pile reads the picture at its full size
+  with no smaller copies to fall back on, so a 32 pixel leaf squashed to 9 points high comes out
+  blocky. The same piece in the air can use a larger picture.
+- Where the side of a heap is steep and the pieces are thin, the bed's own edge can show as a
+  smooth slope between them (seen with the test leaves on a light desktop). Fuller pictures or a
+  higher `cover` hide it. At a window's rounded corner a piece is cut by the corner's curve, as the
+  snow is.
 - The bed's colour is also the colour of shadow in the heap. A dark shade of the pieces' own colour
   works on dark and on light desktops (dark brown under leaves, deep pink under petals).
 
@@ -100,7 +119,8 @@ Advice for whoever draws the pictures and picks the numbers:
 confetti; thin to full; dark and light desktop) and rows of falling pieces off screen, at normal
 size and three times enlarged. `tests/looks.rs` draws piles too and checks what the eye would: the
 arrangement stays the same and travels with the window, nothing is under the surface or floating
-above the pile, a thin pile is separate pieces, and the top of a deep one is ragged.
+above the pile, a thin pile is separate pieces, the top of a deep one is ragged, colours and
+pictures are mixed, two piles are not arranged alike, and snow drawn after pieces is the snow alone.
 
 ## Mapping from the Swift draw order
 
