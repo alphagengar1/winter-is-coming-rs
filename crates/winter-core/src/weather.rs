@@ -57,6 +57,12 @@ impl WeatherParams {
         Self { density, speck, tuft, large, crystal, fall_speed, wind_mean, turbulence, gust, accumulation, size_scale: 1.0 }
     }
 
+    /// Weather for a season other than winter, written out as numbers (usable in a `static`).
+    /// The mix of snowflake kinds is not used by those seasons and is left at "all specks".
+    pub const fn new(density: f64, fall_speed: f64, wind_mean: f64, turbulence: f64, gust: f64, accumulation: f64) -> Self {
+        Self::make(density, 1.0, 0.0, 0.0, 0.0, fall_speed, wind_mean, turbulence, gust, accumulation)
+    }
+
     pub fn preset(p: SnowPreset) -> Self {
         match p {
             SnowPreset::Light => Self::make(140.0, 0.62, 0.335, 0.04, 0.005, 0.8, 6.0, 9.0, 4.0, 0.8),
@@ -95,6 +101,8 @@ impl Default for WeatherTuning {
 #[derive(Clone, Debug)]
 pub struct Weather {
     preset: SnowPreset,
+    /// A season's own base weather, used in place of the snow preset while it is set
+    override_params: Option<WeatherParams>,
     current: WeatherParams,
     time: f64,
     /// Seconds for a preset change to be about two-thirds complete
@@ -112,6 +120,7 @@ impl Weather {
     pub fn new(preset: SnowPreset, seed: u64) -> Self {
         Self {
             preset,
+            override_params: None,
             current: WeatherParams::preset(preset),
             time: 0.0,
             transition_tau: 3.5,
@@ -143,10 +152,33 @@ impl Weather {
         self.intensity_shift
     }
 
+    /// The season's base weather set with `set_override`, if any
+    pub fn override_params(&self) -> Option<&WeatherParams> {
+        self.override_params.as_ref()
+    }
+
+    /// What `current` eases toward: the season's own weather if one is set, otherwise the snow preset
+    fn target(&self) -> WeatherParams {
+        match self.override_params {
+            Some(p) => p,
+            None => WeatherParams::preset(self.preset),
+        }
+    }
+
     pub fn set_preset(&mut self, p: SnowPreset, immediate: bool) {
         self.preset = p;
         if immediate {
-            self.current = WeatherParams::preset(p);
+            self.current = self.target();
+        }
+    }
+
+    /// Give a season its own base weather in place of the snow preset; `None` goes back to the
+    /// preset. The change eases in like a preset change unless `immediate`. Slow variation, calm
+    /// mode and the user's tuning apply on top as they do for snow.
+    pub fn set_override(&mut self, p: Option<WeatherParams>, immediate: bool) {
+        self.override_params = p;
+        if immediate {
+            self.current = self.target();
         }
     }
 
@@ -165,7 +197,7 @@ impl Weather {
         self.gust_boost *= (-dt / 2.5).exp();
         self.intensity_shift *= (-dt / 45.0).exp();
         let k = 1.0 - (-dt / self.transition_tau).exp();
-        self.current = WeatherParams::lerp(&self.current, &WeatherParams::preset(self.preset), k);
+        self.current = WeatherParams::lerp(&self.current, &self.target(), k);
         self.calm_blend += ((if self.calm { 1.0 } else { 0.0 }) - self.calm_blend) * k;
     }
 
