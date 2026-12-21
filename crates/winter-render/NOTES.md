@@ -122,6 +122,24 @@ arrangement stays the same and travels with the window, nothing is under the sur
 above the pile, a thin pile is separate pieces, the top of a deep one is ragged, colours and
 pictures are mixed, two piles are not arranged alike, and snow drawn after pieces is the snow alone.
 
+## Fireflies (summer nights)
+
+```rust
+f.fireflies(flies.flies(), &look, light_bg);   // flies: &[winter_core::Firefly], look: &FireflyLook
+```
+
+- `FireflyLook` (`src/looks.rs`): one soft round picture (`glow`, an atlas slot) drawn twice for each
+  fly: a wide patch and a small one in its middle, each a `GlowPart` (width = size x 2 x `scale`, a
+  colour, and its strength at full glow). Over a dark desktop the two are light added to what is
+  behind (`dark_glow`, `dark_core`: warm yellow-green with a paler middle). Over a light desktop
+  added light barely shows, so there they are drawn normally (`light_halo`, `light_body`: a yellow
+  halo and a darker olive-amber body). `swell` makes a fly grow a little as it brightens.
+- `push_fireflies` (`src/particles.rs`): skips dark flies (`glow` 0) and flies outside the view, so
+  only the handful that glow cost anything. Flies in front go on the near-flake layer, the rest on
+  the far one. Strength follows `glow`.
+- `Frame::fireflies` (`src/metal.rs`) calls it, the same way as `Frame::pieces`.
+- Tests: `tests/fireflies.rs`.
+
 ## Mapping from the Swift draw order
 
 | Swift zPosition | What | Layer |
