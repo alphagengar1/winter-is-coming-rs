@@ -852,7 +852,7 @@ fn weather_for_a_season_can_be_written_as_numbers() {
 // Rain splashes
 
 #[test]
-fn splash_droplets_jump_fall_back_and_are_gone_in_under_half_a_second() {
+fn splash_droplets_jump_fall_back_to_the_surface_and_are_gone_in_under_half_a_second() {
     let mut powder = PowderSystem::new(400, 2);
     let mut surfaces = SurfaceManager::single(1500.0, 950.0, 2);
     let mut wind = WindField::new(1500.0, 950.0, 2);
@@ -873,14 +873,16 @@ fn splash_droplets_jump_fall_back_and_are_gone_in_under_half_a_second() {
         assert!(g.vy >= 40.0 && g.vy <= 110.0);
         assert!(g.size >= 0.6 && g.size <= 1.1);
         assert!(g.alpha >= 0.5 && g.alpha <= 0.8);
-        assert!(g.life >= 0.25 && g.life <= 0.4);
+        // It lives as long as its flight up and back down to where it started
+        close(g.life, 2.0 * g.vy / 600.0, 1e-12);
+        assert!(g.life > 0.1 && g.life < 0.4);
         assert_eq!(g.mass, 0.0);
         assert_eq!(g.opacity(), g.alpha);
         if g.vx < 0.0 { left += 1 } else { right += 1 }
     }
     assert!(left > n / 4 && right > n / 4, "out to both sides: {left} left, {right} right");
 
-    // Up first, then down through the ground they came from, without landing
+    // Up first, then back down to the surface they came from, without landing
     let start: Vec<(f64, f64)> = powder.grains().iter().map(|g| (g.vx, g.vy)).collect();
     for step in 0..6 {
         powder.step(DT, step as f64 * DT, &wind, &mut surfaces);
@@ -891,7 +893,7 @@ fn splash_droplets_jump_fall_back_and_are_gone_in_under_half_a_second() {
         assert_eq!(g.vx, *vx, "the wind does not carry it");
         close(g.vy, vy - 600.0 * 6.0 * DT, 1e-9);
     }
-    let mut below = false;
+    let mut lowest = f64::MAX;
     let mut faded = false;
     for step in 6..24 {
         powder.step(DT, step as f64 * DT, &wind, &mut surfaces);
@@ -905,11 +907,12 @@ fn splash_droplets_jump_fall_back_and_are_gone_in_under_half_a_second() {
                 close(o, g.alpha * (1.0 - (g.age / g.life - 0.5) / 0.5), 1e-9);
                 faded |= o < g.alpha;
             }
-            below |= g.y < 0.0;
+            lowest = lowest.min(g.y);
         }
     }
     assert!(faded);
-    assert!(below, "some fall back past the surface without landing on it");
+    // Each ends where it started: at most a step's fall (under 2 px) below the surface
+    assert!(lowest > -2.0, "a droplet sank {:.1} px below the surface", -lowest);
     for step in 24..30 {
         powder.step(DT, step as f64 * DT, &wind, &mut surfaces);
     }

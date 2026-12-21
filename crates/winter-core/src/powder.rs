@@ -257,8 +257,12 @@ impl PowderSystem {
     }
 
     /// A raindrop hit a surface at (x, y): two or three droplets jump up and out, fall back under
-    /// gravity and are gone in about a third of a second. They carry nothing, ignore the wind and
-    /// never land or add to a pile. Their picture number (`variant`) is always 0.
+    /// gravity and are gone in a tenth to a third of a second. They carry nothing, ignore the wind
+    /// and never land or add to a pile. Their picture number (`variant`) is always 0.
+    ///
+    /// A droplet lives exactly as long as its flight: up and back down to the height it started
+    /// at, so it ends on the surface it came from instead of sinking below it. (The same rule as
+    /// auranym/js-rain, MIT, Copyright (c) 2024 auranym, whose droplets live 250 to 400 ms.)
     pub fn emit_splash(&mut self, x: f64, y: f64) {
         let n = 2 + self.rng.below(2);
         for _ in 0..n {
@@ -271,7 +275,8 @@ impl PowderSystem {
             let vy = rng.range(40.0, 110.0);
             let size = rng.range(0.6, 1.1);
             let alpha = rng.range(0.5, 0.8);
-            let life = rng.range(0.25, 0.4);
+            // Time to rise and come back to the start under gravity: twice the time to stop rising
+            let life = 2.0 * vy / Self::SPLASH_GRAVITY;
             self.grains.push(Grain {
                 x,
                 y,
