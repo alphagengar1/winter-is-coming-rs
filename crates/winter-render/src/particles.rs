@@ -257,7 +257,9 @@ pub fn push_fireflies(
     look: &crate::looks::FireflyLook,
     light: bool,
 ) {
-    let (parts, flag) = if light { ([look.light_halo, look.light_body], 0) } else { ([look.dark_glow, look.dark_core], flags::ADDITIVE) };
+    // Blended normally over a dark desktop too: the overlay is transparent, and light added with
+    // zero alpha is dropped when the window is composited, so added light never reached the screen
+    let (parts, flag) = if light { ([look.light_halo, look.light_body], 0) } else { ([look.dark_glow, look.dark_core], 0) };
     let widest = parts[0].scale.max(parts[1].scale) as f64;
     let swell = look.swell.clamp(0.0, 1.0) as f64;
     for f in flies {
