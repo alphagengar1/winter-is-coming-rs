@@ -26,7 +26,7 @@ use objc2_app_kit::{
     NSAnimatablePropertyContainer, NSAnimationContext, NSBackingStoreType, NSBitmapImageFileType, NSBitmapImageRep, NSButton,
     NSColor, NSEvent, NSFont, NSFontAttributeName, NSFontWeightMedium, NSForegroundColorAttributeName, NSPanel, NSResponder,
     NSScreen, NSScrollElasticity, NSScrollView, NSStatusWindowLevel, NSText, NSTextField, NSTrackingArea, NSTrackingAreaOptions, NSView,
-    NSViewBoundsDidChangeNotification, NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSViewBoundsDidChangeNotification, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CFRetained, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{CGBitmapContextCreateImage, CGColorSpace, CGContext, CGImage};
@@ -945,12 +945,7 @@ fn make_panel(mtm: MainThreadMarker, shadow: bool) -> Retained<CornerPanel> {
     panel.setOpaque(false);
     panel.setBackgroundColor(Some(&NSColor::clearColor()));
     panel.setHasShadow(shadow);
-    panel.setCollectionBehavior(
-        NSWindowCollectionBehavior::CanJoinAllSpaces
-            | NSWindowCollectionBehavior::Stationary
-            | NSWindowCollectionBehavior::FullScreenAuxiliary
-            | NSWindowCollectionBehavior::IgnoresCycle,
-    );
+    panel.setCollectionBehavior(super::overlay::all_spaces());
     panel
 }
 
@@ -2218,6 +2213,15 @@ impl Corner {
         }
         self.tray_panel.invalidateShadow();
         jump
+    }
+}
+
+impl Corner {
+    /// Back onto every desktop, should a shown panel have dropped to one
+    pub fn rejoin_spaces(&self) {
+        for p in [&self.pet_panel, &self.tray_panel, &self.gauge_panel, &self.limits_panel] {
+            super::overlay::rejoin_spaces(p);
+        }
     }
 }
 

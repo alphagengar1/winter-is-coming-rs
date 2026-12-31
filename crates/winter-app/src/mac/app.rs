@@ -649,6 +649,7 @@ impl App {
 
     fn periodic(&mut self) {
         self.check_auto_pause();
+        self.rejoin_spaces();
         self.update_night();
         // A new day may bring a new season; it is saved and applied like any other change
         if let Some(season) = self.calendar_season() {
@@ -709,8 +710,16 @@ impl App {
             SystemEvent::DisplaysChanged => self.sync_screens(),
             SystemEvent::SuspendChanged(_) => self.refresh_suspended(),
             SystemEvent::AccessibilityChanged => self.model.refresh_environment(&mut self.host),
-            SystemEvent::SpaceChanged => {}
+            SystemEvent::SpaceChanged => self.rejoin_spaces(),
         }
+    }
+
+    /// Every window of the app that is shown belongs on every desktop; put back any that dropped off
+    fn rejoin_spaces(&self) {
+        for o in &self.overlays {
+            o.rejoin();
+        }
+        self.claude.corner.rejoin_spaces();
     }
 
     // MARK: Displays
