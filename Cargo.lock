@@ -406,6 +406,7 @@ dependencies = [
  "winter-platform",
  "winter-play",
  "winter-render",
+ "winter-seasons",
 ]
 
 [[package]]
@@ -474,6 +475,15 @@ dependencies = [
  "objc2-metal",
  "objc2-quartz-core",
  "winter-core",
+]
+
+[[package]]
+name = "winter-seasons"
+version = "0.1.0"
+dependencies = [
+ "winter-core",
+ "winter-festive",
+ "winter-render",
 ]
 
 [[package]]

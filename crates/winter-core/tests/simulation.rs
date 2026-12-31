@@ -157,6 +157,21 @@ fn maximized_window_stops_spawning_instead_of_churning() {
     assert!(w.flakes.skipped_spawns() > 300);
 }
 
+#[test]
+fn shedding_all_windows_turns_their_snow_into_powder() {
+    let mut w = World::new(W, H, SnowPreset::Storm);
+    w.env.foreground_fraction = 0.0;
+    let wins = [win(5, 100.0, 0.0, 600.0, 500.0), win(6, 800.0, 0.0, 500.0, 300.0)];
+    w.run_windows(60.0, &wins);
+    let on_windows: f64 = w.surfaces.windows().map(|s| s.field.area()).sum();
+    assert!(on_windows > 200.0, "a minute of storm piles snow on both windows: {on_windows:.0}");
+    let before = w.powder.emitted_mass();
+    w.surfaces.shed_windows(&mut w.powder, 60.0);
+    close(w.surfaces.windows().map(|s| s.field.area()).sum::<f64>(), 0.0, 1e-9);
+    close(w.powder.emitted_mass() - before, on_windows, on_windows * 0.02);
+    assert!(w.powder.count() > 20, "the snow leaves as a cloud of powder");
+}
+
 // Windows
 
 #[test]

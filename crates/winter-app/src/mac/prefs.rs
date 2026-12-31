@@ -15,9 +15,10 @@ use objc2_app_kit::{
     NSTextAlignment, NSTextField, NSUserInterfaceLayoutOrientation, NSView, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{NSArray, NSDictionary, NSEdgeInsets, NSPoint, NSRect, NSSize, NSString};
-use winter_core::{AppSettings, CursorPreset, LightMode, SnowPreset, Theme, TrailStyle};
+use winter_core::{AppSettings, CursorPreset, LightMode, Season, SeasonTuning, SnowPreset, Theme, TrailStyle};
 
-use super::app::App;
+use super::app::{season_menu_name, App};
+use super::calendar;
 use super::delegate::Delegate;
 
 type GetF = fn(&AppSettings) -> f64;
@@ -26,16 +27,27 @@ type GetB = fn(&AppSettings) -> bool;
 type SetB = fn(&mut AppSettings, bool);
 type GetI = fn(&AppSettings) -> Option<usize>;
 type SetI = fn(&mut AppSettings, usize);
+type TuneGetF = fn(&SeasonTuning) -> f64;
+type TuneSetF = fn(&mut SeasonTuning, f64);
+type TuneGetB = fn(&SeasonTuning) -> bool;
+type TuneSetB = fn(&mut SeasonTuning, bool);
 
 enum Kind {
     Slider(Retained<NSSlider>, GetF, SetF),
     Toggle(Retained<NSButton>, GetB, SetB),
     Popup(Retained<NSPopUpButton>, GetI, SetI),
+    /// A slider for one number of the tuning of the season showing
+    Tune(Retained<NSSlider>, TuneGetF, TuneSetF),
+    /// A switch of the tuning of the season showing; `true` marks the one that needs a season
+    /// that can pile
+    TuneToggle(Retained<NSButton>, TuneGetB, TuneSetB, bool),
+    /// The line that says which season is showing
+    SeasonNote(Retained<NSTextField>),
+    /// The line under the season's controls
+    SeasonHelp(Retained<NSTextField>),
     Theme,
     Reset,
     LaunchAtLogin(Retained<NSButton>),
-    DockButton(Retained<NSButton>),
-    DockStatus(Retained<NSTextField>),
     FlySanta,
     ShowEvent,
     ClaudeConnect(Retained<NSButton>),
@@ -46,7 +58,6 @@ enum Kind {
 pub enum Change {
     Settings(AppSettings),
     LaunchAtLogin(bool),
-    DockAccess,
     /// Connect to Claude Code, or disconnect when connected
     ClaudeConnect,
     FlySanta,
@@ -81,6 +92,85 @@ macro_rules! choice {
             },
         )
     };
+}
+
+/// One number of a season's tuning
+macro_rules! tune {
+    ($f:ident) => {
+        (|t: &SeasonTuning| t.$f, |t: &mut SeasonTuning, v: f64| t.$f = v)
+    };
+}
+/// One switch of a season's tuning
+macro_rules! tune_flag {
+    ($f:ident) => {
+        (|t: &SeasonTuning| t.$f, |t: &mut SeasonTuning, v: bool| t.$f = v)
+    };
+}
+
+const MONTHS: [&str; 13] = [
+    "None",
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
+/// Whether a season has a tuning of its own: every season but Winter (which has its own tabs) and
+/// no season
+fn tunable(season: Season) -> bool {
+    !matches!(season, Season::None | Season::Winter)
+}
+
+/// The line on the Season tab that says which season is showing
+pub fn season_note(s: &AppSettings) -> String {
+    match (s.season, s.season_follows_calendar) {
+        (Season::None, true) => "Showing now: no season, although the calendar is followed.".to_string(),
+        (Season::None, false) => "Showing now: no season. Nothing falls; Clawd, his tray and the status lights keep working.".to_string(),
+        (season, true) => format!("Showing now: {}, picked by the calendar.", season.display_name()),
+        (season, false) => format!("Showing now: {}, picked by hand.", season.display_name()),
+    }
+}
+
+/// The line under the season's own controls
+pub fn season_help(season: Season) -> String {
+    match season {
+        Season::Winter => "Winter's own settings are on the Snow, Cursor and Decorations tabs.".to_string(),
+        Season::None => "With no season nothing falls, so there is nothing to adjust here.".to_string(),
+        s => format!("These settings belong to {}. Every season keeps its own.", s.display_name()),
+    }
+}
+
+/// The birthday month popup changed to entry `i` ("None", then January to December). A birthday
+/// needs both halves: "None" clears the day too, and a month picked with no day takes the 1st.
+/// While the calendar is followed the season is looked at again, in case today is the day.
+pub fn set_birthday_month(s: &mut AppSettings, i: usize, today: Option<calendar::Today>) {
+    s.birthday_month = i.min(12) as i64;
+    if i == 0 {
+        s.birthday_day = 0;
+    } else if s.birthday_day == 0 {
+        s.birthday_day = 1;
+    }
+    calendar::follow(s, s.season_follows_calendar, today);
+}
+
+/// The birthday day popup changed to entry `i` ("None", then 1 to 31). "None" clears the month
+/// too, and a day picked with no month takes January.
+pub fn set_birthday_day(s: &mut AppSettings, i: usize, today: Option<calendar::Today>) {
+    s.birthday_day = i.min(31) as i64;
+    if i == 0 {
+        s.birthday_month = 0;
+    } else if s.birthday_month == 0 {
+        s.birthday_month = 1;
+    }
+    calendar::follow(s, s.season_follows_calendar, today);
 }
 
 const CURSOR_CHOICES: [f64; 4] = [0.0, 0.5, 1.0, 2.0];
@@ -168,6 +258,52 @@ impl Builder<'_> {
         vec![self.label(title), p.into_super().into_super().into_super()]
     }
 
+    /// A popup without a label of its own, so two can share a row
+    fn bare_popup(&mut self, labels: &[&str], (get, set): (GetI, SetI)) -> Retained<NSView> {
+        let p = NSPopUpButton::initWithFrame_pullsDown(NSPopUpButton::alloc(self.mtm), NSRect::ZERO, false);
+        for l in labels {
+            p.addItemWithTitle(&s(l));
+        }
+        self.wire(&p);
+        self.controls.push(Kind::Popup(p.clone(), get, set));
+        p.into_super().into_super().into_super()
+    }
+
+    /// A slider for one number of the tuning of the season showing
+    fn tune(&mut self, title: &str, (get, set): (TuneGetF, TuneSetF), lo: f64, hi: f64, low: &str, high: &str) -> Vec<Retained<NSView>> {
+        let sl = unsafe { NSSlider::sliderWithValue_minValue_maxValue_target_action(lo, lo, hi, None, None, self.mtm) };
+        self.wire(&sl);
+        sl.widthAnchor().constraintEqualToConstant(200.0).setActive(true);
+        let views: Vec<Retained<NSView>> = vec![
+            self.small(low).into_super().into_super(),
+            sl.clone().into_super().into_super(),
+            self.small(high).into_super().into_super(),
+        ];
+        let row = NSStackView::stackViewWithViews(&NSArray::from_retained_slice(&views), self.mtm);
+        row.setSpacing(6.0);
+        self.controls.push(Kind::Tune(sl, get, set));
+        vec![self.label(title), row.into_super()]
+    }
+
+    /// A switch of the tuning of the season showing; `piling` marks the one that only a season
+    /// that can pile may use
+    fn tune_toggle(&mut self, title: &str, (get, set): (TuneGetB, TuneSetB), piling: bool) -> Vec<Retained<NSView>> {
+        let b = unsafe { NSButton::checkboxWithTitle_target_action(&s(title), None, None, self.mtm) };
+        self.wire(&b);
+        self.controls.push(Kind::TuneToggle(b.clone(), get, set, piling));
+        vec![self.empty(), b.into_super().into_super()]
+    }
+
+    /// A small note whose text follows the settings; `kind` says which text it shows
+    fn live_note(&mut self, kind: fn(Retained<NSTextField>) -> Kind) -> Vec<Retained<NSView>> {
+        let l = NSTextField::wrappingLabelWithString(&s(""), self.mtm);
+        l.setFont(Some(&NSFont::systemFontOfSize(NSFont::smallSystemFontSize())));
+        l.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        l.setPreferredMaxLayoutWidth(330.0);
+        self.controls.push(kind(l.clone()));
+        vec![self.empty(), l.into_super().into_super()]
+    }
+
     fn button(&mut self, title: &str, kind: Kind) -> Retained<NSButton> {
         let b = unsafe { NSButton::buttonWithTitle_target_action(&s(title), None, None, self.mtm) };
         self.wire(&b);
@@ -208,6 +344,58 @@ impl Preferences {
         let mut b = Builder { mtm, target: delegate, controls: Vec::new() };
         let tabs = NSTabView::new(mtm);
 
+        // Season: which one shows, the calendar, the birthday, and the tuning of the season showing
+        let seasons: Vec<&str> = Season::ALL.iter().map(|s| season_menu_name(*s)).collect();
+        let days: Vec<String> = std::iter::once("None".to_string()).chain((1..=31).map(|d| d.to_string())).collect();
+        let days: Vec<&str> = days.iter().map(String::as_str).collect();
+        let mut season = vec![
+            b.popup(
+                "Season:",
+                &seasons,
+                (
+                    |s: &AppSettings| Some(s.season.index()),
+                    |s: &mut AppSettings, i: usize| {
+                        if let Some(v) = Season::ALL.get(i) {
+                            // Picked by hand: the calendar no longer decides
+                            calendar::pick(s, *v)
+                        }
+                    },
+                ),
+            ),
+            b.toggle(
+                "Follow the calendar",
+                (|s: &AppSettings| s.season_follows_calendar, |s: &mut AppSettings, on: bool| calendar::follow(s, on, calendar::today())),
+            ),
+            b.note("The date picks the season: spring from March, summer from June, autumn from September, winter from December, and Halloween, Valentine's Day and New Year on their days."),
+        ];
+        let month = b.bare_popup(
+            &MONTHS,
+            (
+                |s: &AppSettings| Some(s.birthday_month.clamp(0, 12) as usize),
+                |s: &mut AppSettings, i: usize| set_birthday_month(s, i, calendar::today()),
+            ),
+        );
+        let day = b.bare_popup(
+            &days,
+            (
+                |s: &AppSettings| Some(s.birthday_day.clamp(0, 31) as usize),
+                |s: &mut AppSettings, i: usize| set_birthday_day(s, i, calendar::today()),
+            ),
+        );
+        let birthday = NSStackView::stackViewWithViews(&NSArray::from_retained_slice(&[month, day]), mtm);
+        birthday.setSpacing(6.0);
+        season.push(vec![b.label("Birthday:"), birthday.into_super()]);
+        season.push(b.note("On your birthday the calendar gives Confetti."));
+        season.push(b.live_note(Kind::SeasonNote));
+        season.push(b.tune("Amount:", tune!(amount), 0.3, 2.0, "Sparse", "Heavy"));
+        season.push(b.tune("Size:", tune!(size), 0.6, 1.6, "Small", "Large"));
+        season.push(b.tune("Speed:", tune!(speed), 0.5, 1.8, "Drifting", "Fast"));
+        season.push(b.tune("Wind:", tune!(wind), 0.0, 2.0, "Still", "Blustery"));
+        season.push(b.tune_toggle("Piles up", tune_flag!(piles), true));
+        season.push(b.tune_toggle("Lights in the season's colours", tune_flag!(lights), false));
+        season.push(b.live_note(Kind::SeasonHelp));
+        tabs.addTabViewItem(&b.tab("Season", season));
+
         let weather: Vec<&str> = SnowPreset::ALL.iter().map(|p| p.display_name()).collect();
         let snow = vec![
             b.popup("Weather:", &weather, choice!(weather, SnowPreset::ALL)),
@@ -215,7 +403,7 @@ impl Preferences {
             b.slider("Flake size:", num!(flake_size), 0.6, 1.6, "Fine", "Large"),
             b.slider("Falling speed:", num!(fall_speed), 0.5, 1.8, "Drifting", "Fast"),
             b.slider("Wind:", num!(wind), 0.0, 2.0, "Still", "Blustery"),
-            b.toggle("Snow piles up on windows, the Dock and the ground", flag!(accumulation)),
+            b.toggle("Snow piles up on windows and the ground", flag!(accumulation)),
             b.slider("Accumulation speed:", num!(accumulation_speed), 0.25, 3.0, "Slow", "Fast"),
             b.slider("Maximum height:", num!(max_height), 0.25, 1.0, "Thin", "Deep"),
             b.toggle("Gradual melting", flag!(melting)),
@@ -289,7 +477,7 @@ impl Preferences {
             b.toggle("Show the tray of sessions above the pet", flag!(claude_cards)),
             b.toggle("Play a sound when Claude needs you or is done", flag!(claude_sounds)),
             b.toggle("Control-Shift-Y allows and Control-Shift-N denies the newest request", flag!(claude_hotkeys)),
-            b.toggle("Show the Claude pet (Clawd) in a Santa cap", flag!(claude_snowman)),
+            b.toggle("Show the Claude pet (Clawd) in the season's hat", flag!(claude_snowman)),
             b.slider("Pet size:", num!(claude_pet_size), 64.0, 160.0, "Small", "Large"),
         ];
         let mut claude = claude;
@@ -317,11 +505,6 @@ impl Preferences {
         b.wire(&login);
         b.controls.push(Kind::LaunchAtLogin(login.clone()));
         login.setEnabled(App::can_launch_at_login());
-        let dock_status = NSTextField::labelWithString(&s(""), mtm);
-        b.controls.push(Kind::DockStatus(dock_status.clone()));
-        let dock_button = b.button("Allow Dock Snow…", Kind::FlySanta);
-        let last = b.controls.len() - 1;
-        b.controls[last] = Kind::DockButton(dock_button.clone());
         let version = objc2_foundation::NSBundle::mainBundle()
             .objectForInfoDictionaryKey(&s("CFBundleShortVersionString"))
             .and_then(|o| o.downcast::<NSString>().ok())
@@ -334,9 +517,6 @@ impl Preferences {
             } else {
                 "Available when running WinterIsComing.app (build it with Scripts/bundle.sh)."
             }),
-            vec![b.empty(), dock_status.into_super().into_super()],
-            vec![b.empty(), dock_button.into_super().into_super()],
-            b.note("Accessibility access is used only to read where the Dock is. Everything else works without it. After granting it, quit and reopen the app."),
             b.note(&format!("WinterIsComing {version}. Based on WINTER_IS_COMING by Shi Yike.")),
         ];
         tabs.addTabViewItem(&b.tab("General", general));
@@ -383,21 +563,28 @@ impl Preferences {
     }
 
     /// Re-read every control from the settings (after a theme, a menu change or "Restore Defaults")
-    pub fn refresh(&self, s: &AppSettings, launch_at_login: bool, dock_access: bool, claude_connected: bool, claude_status: &str) {
+    pub fn refresh(&self, s: &AppSettings, launch_at_login: bool, claude_connected: bool, claude_status: &str) {
         for k in &self.controls {
             match k {
                 Kind::Slider(c, get, _) => c.setDoubleValue(get(s)),
                 Kind::Toggle(c, get, _) => c.setState(if get(s) { NSControlStateValueOn } else { NSControlStateValueOff }),
                 Kind::Popup(c, get, _) => c.selectItemAtIndex(get(s).map(|i| i as isize).unwrap_or(-1)),
+                // The season's own controls show the tuning of the season showing. Winter and no
+                // season have none: there they are greyed out and change nothing.
+                Kind::Tune(c, get, _) => {
+                    c.setEnabled(tunable(s.season));
+                    c.setDoubleValue(get(&s.season_tuning.get(s.season)));
+                }
+                Kind::TuneToggle(c, get, _, piling) => {
+                    c.setState(if get(&s.season_tuning.get(s.season)) { NSControlStateValueOn } else { NSControlStateValueOff });
+                    let can = tunable(s.season) && (!piling || winter_seasons::spec(s.season).pile_height > 0.0);
+                    c.setEnabled(can);
+                }
+                Kind::SeasonNote(l) => l.setStringValue(&NSString::from_str(&season_note(s))),
+                Kind::SeasonHelp(l) => l.setStringValue(&NSString::from_str(&season_help(s.season))),
                 Kind::LaunchAtLogin(c) => {
                     c.setState(if launch_at_login { NSControlStateValueOn } else { NSControlStateValueOff })
                 }
-                Kind::DockStatus(l) => l.setStringValue(&NSString::from_str(if dock_access {
-                    "Snow on the Dock: on"
-                } else {
-                    "Snow on the Dock: needs Accessibility access"
-                })),
-                Kind::DockButton(b) => b.setHidden(dock_access),
                 Kind::ClaudeConnect(b) => b.setTitle(&NSString::from_str(if claude_connected {
                     "Disconnect Claude Code"
                 } else {
@@ -423,6 +610,14 @@ impl Preferences {
                 }
                 set(&mut s, i as usize);
             }
+            Kind::Tune(c, _, set) => match s.season_tuning.get_mut(s.season) {
+                Some(t) => set(t, c.doubleValue()),
+                None => return Change::None,
+            },
+            Kind::TuneToggle(c, _, set, _) => match s.season_tuning.get_mut(s.season) {
+                Some(t) => set(t, c.state() == NSControlStateValueOn),
+                None => return Change::None,
+            },
             Kind::Theme => {
                 let i: isize = unsafe { msg_send![sender, indexOfSelectedItem] };
                 if i < 1 {
@@ -432,40 +627,136 @@ impl Preferences {
             }
             Kind::Reset => s = AppSettings::default(),
             Kind::LaunchAtLogin(c) => return Change::LaunchAtLogin(c.state() == NSControlStateValueOn),
-            Kind::DockButton(_) => return Change::DockAccess,
             Kind::FlySanta => return Change::FlySanta,
             Kind::ShowEvent => return Change::ShowEvent,
-            Kind::DockStatus(_) | Kind::ClaudeStatus(_) => return Change::None,
+            Kind::ClaudeStatus(_) | Kind::SeasonNote(_) | Kind::SeasonHelp(_) => return Change::None,
             Kind::ClaudeConnect(_) => return Change::ClaudeConnect,
         }
         Change::Settings(s)
     }
 }
 
-/// Renders every tab to `<prefix>-<tab>.png` without showing anything on screen (layout checks)
+/// Renders every tab to `<prefix>-<tab>.png` without showing anything on screen (layout checks),
+/// with the default settings. One more picture, `<prefix>-Season-other.png`, shows the Season tab
+/// as it looks in a season other than winter (Autumn, picked by the calendar, with a birthday and
+/// its own tuning), where the season's controls are live.
 pub fn snapshot_tabs(mtm: MainThreadMarker, prefix: &str) -> i32 {
     let delegate = Delegate::new(mtm, Default::default());
     let p = Preferences::new(mtm, &delegate);
-    p.refresh(&AppSettings::default(), false, false, false, "Not connected.");
+    p.refresh(&AppSettings::default(), false, false, "Not connected.");
     let Some(root) = p.window.contentView() else { return 1 };
     unsafe { p.window.setAppearance(NSAppearance::appearanceNamed(NSAppearanceNameAqua).as_deref()) };
     let subviews = root.subviews();
     let Some(tabs) = subviews.iter().find_map(|v| v.downcast::<NSTabView>().ok()) else { return 1 };
     let mut ok = 0;
-    for item in tabs.tabViewItems().iter() {
-        tabs.selectTabViewItem(Some(&item));
+    let mut shoot = |path: String| {
         root.layoutSubtreeIfNeeded();
-        let Some(rep) = root.bitmapImageRepForCachingDisplayInRect(root.bounds()) else { continue };
+        let Some(rep) = root.bitmapImageRepForCachingDisplayInRect(root.bounds()) else { return };
         root.cacheDisplayInRect_toBitmapImageRep(root.bounds(), &rep);
         let props = NSDictionary::new();
         let Some(data) = (unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props) }) else {
-            continue;
+            return;
         };
-        let path = format!("{prefix}-{}.png", item.label());
         if std::fs::write(&path, data.to_vec()).is_ok() {
             println!("wrote {path}");
             ok += 1;
         }
+    };
+    // The very first drawing of the window comes out unfinished (no tab titles, greyed sliders
+    // caught half way to their place), so one drawing is thrown away and the window is given a
+    // moment to settle before the pictures are taken
+    root.layoutSubtreeIfNeeded();
+    if let Some(rep) = root.bitmapImageRepForCachingDisplayInRect(root.bounds()) {
+        root.cacheDisplayInRect_toBitmapImageRep(root.bounds(), &rep);
     }
+    objc2_foundation::NSRunLoop::currentRunLoop().runUntilDate(&objc2_foundation::NSDate::dateWithTimeIntervalSinceNow(0.4));
+    for item in tabs.tabViewItems().iter() {
+        tabs.selectTabViewItem(Some(&item));
+        shoot(format!("{prefix}-{}.png", item.label()));
+    }
+    // The Season tab again, in another season
+    let mut other = AppSettings { season: Season::Autumn, season_follows_calendar: true, birthday_month: 7, birthday_day: 4, ..AppSettings::default() };
+    other.season_tuning.autumn = SeasonTuning { amount: 1.6, size: 0.8, speed: 1.3, wind: 0.4, piles: true, lights: true };
+    p.refresh(&other, false, false, "Not connected.");
+    tabs.selectTabViewItemAtIndex(0);
+    shoot(format!("{prefix}-Season-other.png"));
     if ok > 0 { 0 } else { 1 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn day(month: u32, day: u32) -> Option<calendar::Today> {
+        Some(calendar::Today { month, day, hour: 12 })
+    }
+
+    #[test]
+    fn the_note_names_the_season_and_who_picked_it() {
+        let mut s = AppSettings::default();
+        assert_eq!(season_note(&s), "Showing now: Winter, picked by hand.");
+        s.season = Season::Valentines;
+        s.season_follows_calendar = true;
+        assert_eq!(season_note(&s), "Showing now: Valentine's Day, picked by the calendar.");
+        s.season = Season::None;
+        s.season_follows_calendar = false;
+        assert!(season_note(&s).starts_with("Showing now: no season."));
+    }
+
+    #[test]
+    fn winter_points_at_its_own_tabs() {
+        assert_eq!(season_help(Season::Winter), "Winter's own settings are on the Snow, Cursor and Decorations tabs.");
+        assert!(season_help(Season::Autumn).contains("Autumn"));
+        assert!(season_help(Season::None).contains("nothing to adjust"));
+    }
+
+    #[test]
+    fn only_the_other_seasons_have_a_tuning() {
+        for s in Season::ALL {
+            // The same answer as the settings give: a tuning to change, or none
+            assert_eq!(tunable(s), AppSettings::default().season_tuning.get_mut(s).is_some(), "{s:?}");
+        }
+    }
+
+    #[test]
+    fn a_birthday_is_kept_whole() {
+        let mut s = AppSettings::default();
+        // A month first: the day becomes the 1st, so the pair survives the settings' own check
+        set_birthday_month(&mut s, 7, day(1, 10));
+        assert_eq!((s.birthday_month, s.birthday_day), (7, 1));
+        assert_eq!(s.clamped().birthday(), Some((7, 1)));
+        set_birthday_day(&mut s, 4, day(1, 10));
+        assert_eq!(s.clamped().birthday(), Some((7, 4)));
+        // A day first: the month becomes January
+        let mut s = AppSettings::default();
+        set_birthday_day(&mut s, 20, day(1, 10));
+        assert_eq!(s.clamped().birthday(), Some((1, 20)));
+        // "None" in either popup clears both
+        set_birthday_month(&mut s, 0, day(1, 10));
+        assert_eq!((s.birthday_month, s.birthday_day), (0, 0));
+        let mut s = AppSettings { birthday_month: 3, birthday_day: 9, ..AppSettings::default() };
+        set_birthday_day(&mut s, 0, day(1, 10));
+        assert_eq!((s.birthday_month, s.birthday_day), (0, 0));
+        assert_eq!(s.clamped().birthday(), None);
+    }
+
+    #[test]
+    fn a_birthday_set_to_today_brings_confetti_only_while_the_calendar_is_followed() {
+        let mut s = AppSettings { season: Season::Summer, season_follows_calendar: true, birthday_day: 4, birthday_month: 6, ..AppSettings::default() };
+        set_birthday_month(&mut s, 7, day(7, 4));
+        assert_eq!(s.season, Season::Confetti);
+        // Moved away again: back to the plain season
+        set_birthday_day(&mut s, 5, day(7, 4));
+        assert_eq!(s.season, Season::Summer);
+        // Not followed: the season picked by hand stays
+        let mut s = AppSettings { season: Season::Rain, birthday_day: 4, ..AppSettings::default() };
+        set_birthday_month(&mut s, 7, day(7, 4));
+        assert_eq!((s.season, s.season_follows_calendar), (Season::Rain, false));
+    }
+
+    #[test]
+    fn the_month_list_is_none_then_twelve_months() {
+        assert_eq!(MONTHS.len(), 13);
+        assert_eq!((MONTHS[0], MONTHS[1], MONTHS[12]), ("None", "January", "December"));
+    }
 }

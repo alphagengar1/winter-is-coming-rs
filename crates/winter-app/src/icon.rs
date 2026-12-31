@@ -85,9 +85,9 @@ pub fn write_iconset(dir: &str) -> bool {
         for scale in [1u32, 2] {
             let px = base * scale;
             let mut rgba = draw(px);
-            crate::png::unpremultiply(&mut rgba);
+            winter_render::png::unpremultiply(&mut rgba);
             let name = if scale == 1 { format!("icon_{base}x{base}.png") } else { format!("icon_{base}x{base}@2x.png") };
-            if std::fs::write(dir.join(name), crate::png::encode_rgba(px, px, &rgba)).is_err() {
+            if std::fs::write(dir.join(name), winter_render::png::encode_rgba(px, px, &rgba)).is_err() {
                 return false;
             }
         }

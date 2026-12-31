@@ -1,9 +1,13 @@
 //! The Metal side: one [`Gpu`] for the whole app, one [`DisplayRenderer`] per display.
 //!
 //! Per frame and display: three draw calls (flakes behind piles, piles, everything else), one
-//! instance buffer write, pile rows only where a pile changed. Up to three frames in flight; if the
+//! instance buffer write, pile rows only where a pile changed. The pile draw fills its shape as
+//! smooth snow or, for the other seasons, with single pieces lying on it (a [`PileLook`]). Up to three frames in flight; if the
 //! GPU falls behind, a frame is skipped instead of blocking the main thread. Nothing allocates per
 //! frame once the buffers have grown to the scene's size.
+//!
+//! A frame can also be drawn off screen into an [`Image`] ([`Frame::finish_image`]): the same three
+//! draw calls into a texture that is read back, for the snapshot tool.
 
 use std::ptr::NonNull;
 use std::time::Instant;
@@ -17,9 +21,9 @@ use objc2_metal::{
     MTLBlendFactor, MTLBlitCommandEncoder, MTLBuffer, MTLClearColor, MTLCommandBuffer, MTLCommandBufferStatus,
     MTLCommandEncoder, MTLCommandQueue, MTLCreateSystemDefaultDevice, MTLDevice, MTLDrawable, MTLLibrary,
     MTLLoadAction, MTLOrigin, MTLPixelFormat, MTLPrimitiveType, MTLRegion, MTLRenderCommandEncoder,
-    MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResourceOptions,
-    MTLSamplerDescriptor, MTLSamplerMinMagFilter, MTLSamplerState, MTLSize, MTLStoreAction, MTLTexture,
-    MTLTextureDescriptor, MTLTextureUsage,
+    MTLRenderPassDescriptor, MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLResource, MTLResourceOptions,
+    MTLSamplerDescriptor, MTLSamplerMinMagFilter, MTLSamplerState, MTLSize, MTLStorageMode, MTLStoreAction,
+    MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
 };
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 
@@ -27,7 +31,8 @@ use winter_core::{Flake, Grain, Rect, SurfaceManager};
 
 use crate::atlas::{Atlas, SlotRect};
 use crate::batch::SpriteBatch;
-use crate::particles::{push_flakes, push_powder, SnowTint};
+use crate::looks::{PileLook, PileUniforms, SeasonLook};
+use crate::particles::{push_flakes, push_loose, push_pieces, push_powder, SnowTint};
 use crate::piles::{PileInstance, PileSet, SLOTS};
 use crate::sprite::{layer, Sprite, SpriteSink};
 use crate::textures::register_builtin;
@@ -260,6 +265,15 @@ pub struct FrameStats {
     pub piles: usize,
 }
 
+/// One frame drawn off screen ([`Frame::finish_image`]) instead of into the display's layer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    /// Premultiplied RGBA8, top row first, no padding between rows
+    pub rgba: Vec<u8>,
+}
+
 /// One display's transparent overlay layer and its per-frame buffers.
 pub struct DisplayRenderer {
     layer: Retained<CAMetalLayer>,
@@ -271,6 +285,8 @@ pub struct DisplayRenderer {
     piles: PileSet,
     piles_this_frame: bool,
     light: bool,
+    /// How the piles are filled: `None` is smooth snow, otherwise single pieces with this look
+    pile_look: Option<PileLook>,
     /// Something changed that a submitted frame has not shown yet
     dirty: bool,
     /// The last submitted frame had content on it
@@ -304,6 +320,7 @@ impl DisplayRenderer {
             piles: PileSet::new(),
             piles_this_frame: false,
             light: false,
+            pile_look: None,
             dirty: true,
             showing: false,
             idle_frames: 0,
@@ -422,13 +439,46 @@ impl Frame<'_> {
         push_powder(&mut self.r.batch, grains, v, SnowTint::for_background(light_background));
     }
 
+    /// A season's falling pieces for this display, drawn with its look
+    pub fn pieces(&mut self, flakes: &[Flake], look: &SeasonLook, light_background: bool) {
+        let v = self.r.view;
+        push_pieces(&mut self.r.batch, flakes, v, look, light_background);
+    }
+
+    /// A season's loose bits: what is knocked off a pile, splash droplets and the cursor trail
+    /// (shared by all displays; culled to this one)
+    pub fn loose(&mut self, grains: &[Grain], look: &SeasonLook, light_background: bool) {
+        let v = self.r.view;
+        push_loose(&mut self.r.batch, grains, v, look, light_background);
+    }
+
+    /// Fireflies for this display (summer nights), drawn with their look. Only flies that glow are
+    /// drawn. Over a dark desktop their light is added; over a light one they are drawn normally.
+    pub fn fireflies(&mut self, flies: &[winter_core::Firefly], look: &crate::looks::FireflyLook, light_background: bool) {
+        let v = self.r.view;
+        crate::particles::push_fireflies(&mut self.r.batch, flies, v, look, light_background);
+    }
+
     /// Every pile that reaches into this display. Only piles whose snow changed are re-encoded.
     pub fn piles(&mut self, surfaces: &SurfaceManager, light_background: bool) {
+        self.piles_filled(surfaces, light_background, None);
+    }
+
+    /// The same piles, drawn as heaps of single pieces with `look` instead of as smooth snow
+    pub fn piles_as(&mut self, surfaces: &SurfaceManager, light_background: bool, look: &PileLook) {
+        self.piles_filled(surfaces, light_background, Some(*look));
+    }
+
+    fn piles_filled(&mut self, surfaces: &SurfaceManager, light_background: bool, look: Option<PileLook>) {
         let r = &mut *self.r;
         r.piles.plan(surfaces, r.view);
         r.piles_this_frame = true;
         if light_background != r.light {
             r.light = light_background;
+            r.dirty = true;
+        }
+        if look != r.pile_look {
+            r.pile_look = look;
             r.dirty = true;
         }
         r.dirty |= r.piles.changed();
@@ -483,12 +533,86 @@ impl Frame<'_> {
         stats.cpu_ms = t0.elapsed().as_secs_f64() * 1000.0;
         stats
     }
+
+    /// Draw the frame into a picture instead of the display's layer (the snapshot tool). Always
+    /// draws, whether or not anything changed, with the same three draw calls as [`Frame::finish`],
+    /// and waits for the GPU. The layer needs no view or window. `None` when the GPU still reads
+    /// this frame's buffers (an on-screen frame not yet finished) or Metal gives no texture.
+    pub fn finish_image(self) -> Option<Image> {
+        let Frame { r, gpu, t0: _, slot } = self;
+        if !r.piles_this_frame && !r.piles.instances().is_empty() {
+            r.piles.clear();
+            r.dirty = true;
+        }
+        let k = slot?;
+        let image = autoreleasepool(|_| r.submit_image(gpu, k));
+        if image.is_some() {
+            r.next = (k + 1) % SLOTS;
+        }
+        image
+    }
+}
+
+/// What [`DisplayRenderer::prepare`] leaves for [`DisplayRenderer::encode`]
+struct Prepared {
+    atlas: Retained<Texture>,
+    slots: Retained<Buffer>,
+    /// Where each layer starts in the sprite buffer (plus the end)
+    starts: [u32; layer::COUNT + 1],
+    draw_piles: bool,
 }
 
 impl DisplayRenderer {
+    /// On screen: draw into the layer's next drawable and present it
     fn submit(&mut self, gpu: &mut Gpu, k: usize) -> bool {
+        let Some(p) = self.prepare(gpu, k) else { return false };
+        let Some(drawable) = self.layer.nextDrawable() else { return false };
+        let Some(cb) = self.encode(gpu, k, &p, &drawable.texture()) else { return false };
+        let drawable: Retained<ProtocolObject<dyn MTLDrawable>> = ProtocolObject::from_retained(drawable);
+        cb.presentDrawable(&drawable);
+        cb.commit();
+        self.frames[k].in_flight = Some(cb);
+        true
+    }
+
+    /// Off screen: draw into a texture of the drawable's size, wait for the GPU and read it back
+    fn submit_image(&mut self, gpu: &mut Gpu, k: usize) -> Option<Image> {
+        let p = self.prepare(gpu, k)?;
+        let size = self.drawable_size();
+        let (w, h) = (size.width as usize, size.height as usize);
+        let desc = unsafe {
+            MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(MTLPixelFormat::BGRA8Unorm, w, h, false)
+        };
+        desc.setUsage(MTLTextureUsage::RenderTarget);
+        // Managed: the GPU's copy is brought back to main memory by the blit below, on every Mac
+        desc.setStorageMode(MTLStorageMode::Managed);
+        let target = gpu.device.newTextureWithDescriptor(&desc)?;
+        let cb = self.encode(gpu, k, &p, &target)?;
+        let blit = cb.blitCommandEncoder()?;
+        let resource: &ProtocolObject<dyn MTLResource> = ProtocolObject::from_ref(&*target);
+        blit.synchronizeResource(resource);
+        blit.endEncoding();
+        cb.commit();
+        cb.waitUntilCompleted();
+        if cb.status() != MTLCommandBufferStatus::Completed {
+            return None;
+        }
+        let mut rgba = vec![0u8; w * h * 4];
+        let region = MTLRegion { origin: MTLOrigin { x: 0, y: 0, z: 0 }, size: MTLSize { width: w, height: h, depth: 1 } };
+        unsafe {
+            target.getBytes_bytesPerRow_fromRegion_mipmapLevel(NonNull::new(rgba.as_mut_ptr().cast()).unwrap(), w * 4, region, 0);
+        }
+        // The texture is BGRA
+        for px in rgba.chunks_exact_mut(4) {
+            px.swap(0, 2);
+        }
+        Some(Image { width: w as u32, height: h as u32, rgba })
+    }
+
+    /// Bring the atlas up to date and copy this frame's sprites and pile instances into slot `k`'s buffers
+    fn prepare(&mut self, gpu: &mut Gpu, k: usize) -> Option<Prepared> {
         gpu.sync_atlas();
-        let (Some(atlas), Some(slots)) = (gpu.atlas_tex.clone(), gpu.slot_buf.clone()) else { return false };
+        let (Some(atlas), Some(slots)) = (gpu.atlas_tex.clone(), gpu.slot_buf.clone()) else { return None };
         let device = gpu.device.clone();
         let f = &mut self.frames[k];
 
@@ -505,16 +629,22 @@ impl DisplayRenderer {
             dst[..inst.len()].copy_from_slice(inst);
         }
         let draw_piles = !inst.is_empty() && f.data.is_some() && f.piles.is_some();
+        Some(Prepared { atlas, slots, starts, draw_piles })
+    }
 
-        let Some(drawable) = self.layer.nextDrawable() else { return false };
-        let Some(cb) = gpu.queue.commandBuffer() else { return false };
+    /// Encode the frame's three draws (sprites behind the piles, the piles, everything else) into
+    /// `target`, cleared to transparent first. The caller presents or reads back, and commits.
+    fn encode(&self, gpu: &Gpu, k: usize, p: &Prepared, target: &Texture) -> Option<Retained<CommandBuffer>> {
+        let f = &self.frames[k];
+        let inst = self.piles.instances();
+        let cb = gpu.queue.commandBuffer()?;
         let pass = MTLRenderPassDescriptor::new();
         let ca = unsafe { pass.colorAttachments().objectAtIndexedSubscript(0) };
-        ca.setTexture(Some(&drawable.texture()));
+        ca.setTexture(Some(target));
         ca.setLoadAction(MTLLoadAction::Clear);
         ca.setStoreAction(MTLStoreAction::Store);
         ca.setClearColor(MTLClearColor { red: 0.0, green: 0.0, blue: 0.0, alpha: 0.0 });
-        let Some(enc) = cb.renderCommandEncoderWithDescriptor(&pass) else { return false };
+        let enc = cb.renderCommandEncoderWithDescriptor(&pass)?;
 
         let v = self.view;
         let side = gpu.atlas_tex_side as f32;
@@ -530,9 +660,9 @@ impl DisplayRenderer {
         unsafe {
             enc.setVertexBytes_length_atIndex(u_ptr, u_len, 2);
             enc.setFragmentBytes_length_atIndex(u_ptr, u_len, 2);
-            enc.setFragmentTexture_atIndex(Some(&atlas), 0);
+            enc.setFragmentTexture_atIndex(Some(&p.atlas), 0);
             enc.setFragmentSamplerState_atIndex(Some(&gpu.sampler), 0);
-            enc.setVertexBuffer_offset_atIndex(Some(&slots), 0, 1);
+            enc.setVertexBuffer_offset_atIndex(Some(&p.slots), 0, 1);
             enc.setVertexBuffer_offset_atIndex(f.sprites.as_deref(), 0, 0);
         }
         let draw_sprites = |from: u32, to: u32| {
@@ -544,12 +674,17 @@ impl DisplayRenderer {
                 }
             }
         };
-        let behind_piles = starts[layer::PILES as usize];
+        let behind_piles = p.starts[layer::PILES as usize];
         enc.setRenderPipelineState(&gpu.sprite_pso);
         draw_sprites(0, behind_piles);
-        if draw_piles {
+        if p.draw_piles {
+            let fill = match &self.pile_look {
+                Some(look) => PileUniforms::pieces(look, self.light, gpu.atlas.slots()),
+                None => PileUniforms::SNOW,
+            };
             enc.setRenderPipelineState(&gpu.pile_pso);
             unsafe {
+                enc.setFragmentBytes_length_atIndex(NonNull::from(&fill).cast(), std::mem::size_of::<PileUniforms>(), 3);
                 enc.setVertexBuffer_offset_atIndex(f.piles.as_deref(), 0, 0);
                 enc.setFragmentBuffer_offset_atIndex(f.data.as_deref(), 0, 0);
                 enc.drawPrimitives_vertexStart_vertexCount_instanceCount_baseInstance(
@@ -559,12 +694,60 @@ impl DisplayRenderer {
             }
             enc.setRenderPipelineState(&gpu.sprite_pso);
         }
-        draw_sprites(behind_piles, starts[layer::COUNT]);
+        draw_sprites(behind_piles, p.starts[layer::COUNT]);
         enc.endEncoding();
-        let drawable: Retained<ProtocolObject<dyn MTLDrawable>> = ProtocolObject::from_retained(drawable);
-        cb.presentDrawable(&drawable);
-        cb.commit();
-        f.in_flight = Some(cb);
-        true
+        Some(cb)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use winter_core::DisplayInfo;
+
+    /// A pile that lies still is only redrawn when something marks the frame dirty. A change of
+    /// fill (pieces to snow at a switch to winter, snow to pieces, one look to another) must do
+    /// that, or the pile would keep its old fill until something next lands on it.
+    #[test]
+    fn a_changed_pile_look_marks_the_frame_dirty() {
+        let Ok(mut gpu) = Gpu::new() else { return };
+        let view = Rect::new(0.0, 0.0, 200.0, 100.0);
+        let mut sm = SurfaceManager::new(&[DisplayInfo::new(1, view)], 5);
+        let field = &mut sm.ground_mut(0).field;
+        for c in 0..field.count() {
+            field.add_height(c, 6.0);
+        }
+        let leaves = PileLook {
+            slots: [0; 4],
+            variants: 1,
+            piece: 12.0,
+            squash: 0.6,
+            cover: 0.85,
+            tints: 1,
+            dark: [[200, 90, 30]; 8],
+            light: [[160, 70, 20]; 8],
+            bed_dark: [60, 40, 20, 255],
+            bed_light: [60, 40, 20, 255],
+        };
+        let petals = PileLook { piece: 8.0, ..leaves };
+        let mut r = DisplayRenderer::new(&gpu, view, 1.0);
+        // One frame's pile call, starting from "everything is shown": does it ask for a redraw?
+        let mut asks_redraw = |look: Option<&PileLook>| {
+            r.dirty = false;
+            let mut f = r.begin(&mut gpu);
+            match look {
+                Some(look) => f.piles_as(&sm, false, look),
+                None => f.piles(&sm, false),
+            }
+            assert_eq!(f.r.piles.instances().len(), 1, "the ground's pile is planned");
+            f.r.dirty
+        };
+        assert!(asks_redraw(None), "a new pile");
+        assert!(!asks_redraw(None), "snow that lies still needs no redraw");
+        assert!(asks_redraw(Some(&leaves)), "snow to pieces");
+        assert!(!asks_redraw(Some(&leaves)), "the same look again");
+        assert!(asks_redraw(Some(&petals)), "one look to another");
+        assert!(asks_redraw(None), "pieces back to snow");
+        assert!(!asks_redraw(None));
     }
 }

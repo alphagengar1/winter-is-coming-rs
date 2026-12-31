@@ -1,7 +1,7 @@
 //! App state and behaviour (`AppDelegate.swift`, `OverlayController.swift`, the frame half of
 //! `SnowScene.swift`).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::ptr::NonNull;
 use std::time::Instant;
 
@@ -16,18 +16,20 @@ use objc2_app_kit::{
 use objc2_foundation::{NSProcessInfo, NSString, NSTimer};
 use objc2_service_management::{SMAppService, SMAppServiceStatus};
 use winter_audio::BellAudio;
-use winter_core::{AppSettings, AtmosEvent, BellEvent, CursorPreset, DisplayInfo, LightMode, SnowPreset, SurfaceManager, Theme, TrailStyle};
+use winter_core::{AppSettings, AtmosEvent, BellEvent, CursorPreset, DisplayInfo, FireflySystem, LightMode, Season, SnowPreset, SurfaceManager, Theme, TrailStyle};
 use winter_festive::{DisplayView, FestiveArt};
-use winter_platform::{displays_into, mac::displays::screen_for, DockTracker, SuspendReasons, SystemEvent};
+use winter_platform::{displays_into, mac::displays::screen_for, SuspendReasons, SystemEvent};
 use winter_play::PlayArt;
-use winter_render::Gpu;
+use winter_render::looks::FireflyLook;
+use winter_render::{builtin, layer, Gpu, SeasonLook, Sprite, SpriteSink};
 
 use super::claude::Claude;
 use super::delegate::Delegate;
 use super::host::SystemHost;
 use super::overlay::{MouseKind, Overlay};
 use super::prefs::Preferences;
-use super::{with_app, Launch};
+use super::scene;
+use super::{calendar, with_app, Launch};
 use crate::model::{AudioOut, SnowModel};
 
 /// What a menu item does, packed into its tag
@@ -51,6 +53,16 @@ pub enum MenuAction {
     TogglePetHover,
     /// Jump to the n-th Claude Code session in the menu
     ClaudeSession(usize),
+    /// Show the n-th season of `Season::ALL`, picked by hand
+    Season(usize),
+    /// Switch "Follow the Calendar" on or off
+    ToggleCalendar,
+    /// Switch the lights of the season showing on or off (not winter's: those are `Lights`)
+    ToggleSeasonLights,
+    /// Switch piling up on or off for the season showing
+    ToggleSeasonPiles,
+    /// One of the three levels of the season showing: 0 the least, 1 the middle, 2 the most
+    SeasonLevel(usize),
     None,
 }
 
@@ -64,6 +76,8 @@ impl MenuAction {
             MenuAction::Trail(i) => 400 + i as isize,
             MenuAction::Lights(i) => 500 + i as isize,
             MenuAction::ClaudeSession(i) => 600 + i.min(99) as isize,
+            MenuAction::Season(i) => 700 + i.min(99) as isize,
+            MenuAction::SeasonLevel(i) => 800 + i.min(SEASON_LEVELS - 1) as isize,
             MenuAction::ToggleBells => 2,
             MenuAction::ToggleMute => 3,
             MenuAction::FlySanta => 4,
@@ -73,6 +87,9 @@ impl MenuAction {
             MenuAction::Preferences => 8,
             MenuAction::Quit => 9,
             MenuAction::TogglePetHover => 10,
+            MenuAction::ToggleCalendar => 11,
+            MenuAction::ToggleSeasonLights => 12,
+            MenuAction::ToggleSeasonPiles => 13,
             MenuAction::None => 0,
         }
     }
@@ -90,14 +107,151 @@ impl MenuAction {
             8 => MenuAction::Preferences,
             9 => MenuAction::Quit,
             10 => MenuAction::TogglePetHover,
+            11 => MenuAction::ToggleCalendar,
+            12 => MenuAction::ToggleSeasonLights,
+            13 => MenuAction::ToggleSeasonPiles,
             100..=199 => MenuAction::Theme(i),
             200..=299 => MenuAction::Weather(i),
             300..=399 => MenuAction::Companion(i),
             400..=499 => MenuAction::Trail(i),
             500..=599 => MenuAction::Lights(i),
             600..=699 => MenuAction::ClaudeSession(i),
+            700..=799 => MenuAction::Season(i),
+            800..=802 => MenuAction::SeasonLevel(i),
             _ => MenuAction::None,
         }
+    }
+}
+
+/// What the ❄︎ menu holds for a season, besides the items every season has (the Season submenu,
+/// Mute, the Claude items, Preferences and Quit)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SeasonItems {
+    /// Winter's own items: Theme, the weather presets and Christmas Lights
+    pub winter: bool,
+    /// The word after "Pause" and "Resume"; `None`: there is nothing to pause
+    pub pause: Option<&'static str>,
+    /// "Lights": the season's own string of lights
+    pub lights: bool,
+    /// "Piles Up"
+    pub piles: bool,
+    /// The item that clears what has piled up, by its title; `None`: nothing can pile
+    pub clear: Option<&'static str>,
+}
+
+/// The menu items that belong to a season. Winter keeps the menu it always had; with no season
+/// there is nothing to pause, light or clear; every other season gets "Lights", and "Piles Up" and
+/// "Clear Piles" when what falls in it can pile.
+pub fn season_items(season: Season) -> SeasonItems {
+    match season {
+        Season::Winter => SeasonItems { winter: true, pause: Some("Snow"), lights: false, piles: false, clear: Some("Clear Snow") },
+        Season::None => SeasonItems { winter: false, pause: None, lights: false, piles: false, clear: None },
+        _ => {
+            let can_pile = winter_seasons::spec(season).pile_height > 0.0;
+            SeasonItems {
+                winter: false,
+                pause: Some(season.display_name()),
+                lights: true,
+                piles: can_pile,
+                clear: can_pile.then_some("Clear Piles"),
+            }
+        }
+    }
+}
+
+/// A season's name in the Season submenu and the Preferences popup
+pub fn season_menu_name(season: Season) -> &'static str {
+    match season {
+        Season::Summer => "Summer (fireflies after dark)",
+        s => s.display_name(),
+    }
+}
+
+/// Every season but winter has three levels in the menu: the least, the middle and the most
+pub const SEASON_LEVELS: usize = 3;
+
+/// The menu names of a season's three levels, least first. Winter has its own three (Light Snow,
+/// Gentle Snowfall, Snowstorm) and no season has none.
+pub fn season_level_names(season: Season) -> Option<[&'static str; SEASON_LEVELS]> {
+    Some(match season {
+        Season::None | Season::Winter => return None,
+        Season::Autumn | Season::Halloween => ["A Few Leaves", "Falling Leaves", "Leaf Storm"],
+        Season::Spring => ["A Few Petals", "Petal Shower", "Petal Storm"],
+        Season::Summer => ["A Few Fireflies", "Fireflies", "Swarm of Fireflies"],
+        Season::Rain => ["Drizzle", "Rain", "Downpour"],
+        Season::Confetti | Season::NewYear => ["A Little Confetti", "Confetti", "Confetti Storm"],
+        Season::Valentines => ["A Few Hearts", "Hearts", "Shower of Hearts"],
+    })
+}
+
+/// The amount each level sets, least first. Fireflies count their amount from 0 to 1 with the
+/// middle at one half; everything that falls takes 1 as designed, inside 0.3 to 2.
+pub fn season_level_amounts(season: Season) -> [f64; SEASON_LEVELS] {
+    match season {
+        Season::Summer => [0.3, 0.5, 1.0],
+        _ => [0.4, 1.0, 2.0],
+    }
+}
+
+/// Which level an amount is, or `None` when it was set to something between in Preferences
+pub fn season_level(season: Season, amount: f64) -> Option<usize> {
+    season_level_names(season)?;
+    season_level_amounts(season).iter().position(|a| (a - amount).abs() < 0.005)
+}
+
+/// The settings after one of the menu's season items: a season picked by hand, "Follow the
+/// Calendar", or one of the two switches of the season showing (which do nothing in winter and
+/// with no season). `today` is the date, for the calendar. Any other action changes nothing.
+pub fn season_action(settings: &AppSettings, action: MenuAction, today: Option<calendar::Today>) -> AppSettings {
+    let mut s = settings.clone();
+    match action {
+        MenuAction::Season(i) => calendar::pick(&mut s, Season::ALL[i.min(Season::ALL.len() - 1)]),
+        MenuAction::ToggleCalendar => {
+            let on = !s.season_follows_calendar;
+            calendar::follow(&mut s, on, today);
+        }
+        MenuAction::ToggleSeasonLights => {
+            if let Some(t) = s.season_tuning.get_mut(s.season) {
+                t.lights = !t.lights;
+            }
+        }
+        MenuAction::ToggleSeasonPiles => {
+            if let Some(t) = s.season_tuning.get_mut(s.season) {
+                t.piles = !t.piles;
+            }
+        }
+        MenuAction::SeasonLevel(i) => {
+            let amount = season_level_amounts(s.season)[i.min(SEASON_LEVELS - 1)];
+            if let Some(t) = s.season_tuning.get_mut(s.season) {
+                t.amount = amount;
+            }
+        }
+        _ => {}
+    }
+    s
+}
+
+/// Frames a second asked of the display link with no season: only the lights band is drawn
+const IDLE_FPS: i64 = 30;
+
+/// With no season: ticks between drawing the big layer empty and giving its memory back, so the
+/// empty picture is on screen before the layer's drawables go
+const IDLE_SETTLE: u8 = 3;
+
+/// A sprite nobody can see: it adds no light and lies outside the display. A frame that holds it
+/// is still drawn, which is the way to make a layer show an empty picture now.
+fn unseen_sprite(display: winter_core::Rect) -> Sprite {
+    Sprite::new((display.min_x - 100.0) as f32, (display.min_y - 100.0) as f32, 1.0, 1.0, builtin::SPECK, layer::FRONT)
+        .rgba([0, 0, 0, 0])
+        .additive()
+}
+
+/// The lights band is a part of the big layer, and the big layer hides itself when it has nothing
+/// to show or its memory is given back. Bring it back (showing nothing) so the band stays on screen.
+fn keep_band_on_screen(o: &Overlay) {
+    let big = o.renderer.layer();
+    if big.isHidden() {
+        big.setHidden(false);
     }
 }
 
@@ -152,6 +306,22 @@ pub struct App {
     menu_sessions: Vec<String>,
     /// The ground height last given to the corner pet (global y); `None` = none sent, or the screen's bottom edge
     pet_ground: Option<f64>,
+    /// How the season showing is drawn (`None`: winter, or no season), and which season that is for
+    look: Option<SeasonLook>,
+    look_for: Option<Season>,
+    /// How fireflies are drawn; made the first time a season with fireflies shows
+    firefly_look: Option<FireflyLook>,
+    /// The season whose hat the pet wears
+    hat_for: Season,
+    /// No season: the displays whose big layer has been drawn empty, each with the ticks since
+    /// then; at `IDLE_SETTLE` its memory has been given back and nothing more is done to it
+    idle_big: Vec<(i64, u8)>,
+    /// Displays whose big layer may still hold the picture it showed before its memory was given
+    /// back (a pause, a locked screen): the next frame outside winter draws it afresh
+    wipe: Vec<i64>,
+    /// No season: display-link ticks, and frames of the lights band that were drawn (smoke report)
+    idle_ticks: u64,
+    idle_band_frames: u64,
 }
 
 /// `~/Library/Application Support/WinterIsComing/settings.v3.json`
@@ -170,7 +340,7 @@ fn corner_radius() -> f64 {
 impl App {
     pub fn launch(mtm: MainThreadMarker, delegate: Retained<Delegate>, launch: Launch) -> Self {
         let (mut settings, settings_path) = match launch.smoke {
-            Some(_) => (AppSettings::default(), None),
+            Some(_) => (launch.smoke_settings.as_ref().map_or_else(AppSettings::default, |f| AppSettings::load(Path::new(f))), None),
             None => {
                 let p = settings_path();
                 (AppSettings::load(&p), Some(p))
@@ -179,11 +349,16 @@ impl App {
         if let Some(p) = launch.smoke_preset {
             settings.companion = p;
         }
+        if let (Some(_), Some(season)) = (launch.smoke, launch.smoke_season) {
+            // For this run only: a smoke run saves nothing, and the calendar must not undo it
+            calendar::pick(&mut settings, season);
+        }
         let mut host = SystemHost::new(mtm);
         let mut displays = Vec::new();
         displays_into(mtm, &mut displays);
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(1);
-        let model = SnowModel::new(&displays, &mut host, settings.weather, seed, corner_radius());
+        let mut model = SnowModel::new(&displays, &mut host, settings.weather, seed, corner_radius());
+        model.ignore_dock();
         let gpu = match Gpu::new() {
             Ok(g) => g,
             Err(e) => {
@@ -222,6 +397,15 @@ impl App {
             shown_attention: 0,
             menu_sessions: Vec::new(),
             pet_ground: None,
+            look: None,
+            look_for: None,
+            firefly_look: None,
+            // The corner starts with the Santa cap on
+            hat_for: Season::Winter,
+            idle_big: Vec::new(),
+            wipe: Vec::new(),
+            idle_ticks: 0,
+            idle_band_frames: 0,
         }
     }
 
@@ -233,7 +417,13 @@ impl App {
             self.claude.recover_lid();
             self.claude.start_if_connected();
         }
+        // The calendar has its say before anything is shown, so the app comes up in the right season
+        if let Some(season) = self.calendar_season() {
+            self.settings.season = season;
+            self.save();
+        }
         self.apply();
+        self.update_night();
         self.setup_menu();
         let s = self.system_suspended();
         self.set_suspended(s);
@@ -287,6 +477,55 @@ impl App {
             if self.overlays.iter().all(|o| !o.capture) { "yes" } else { "NO" },
             self.started.elapsed().as_secs_f64()
         );
+        if let Some(asked) = self.launch.smoke_season {
+            // Only with `--season`, so a plain smoke run prints what it always did
+            let season = self.model.season();
+            let hat = winter_seasons::hat(season).map_or("none".to_string(), |h| {
+                let (w, t) = h.size_pt();
+                format!("{} ({w:.0} x {t:.0} points, {:.0} into the head)", h.name, h.sit as f64 * winter_festive::art::PIX)
+            });
+            let worn = self
+                .claude
+                .corner
+                .hat_worn()
+                .map_or("no hat".to_string(), |((w, h), sit)| format!("a hat of {w:.0} x {h:.0} points, {sit:.0} into the head"));
+            println!(
+                "smoke: season asked for {}, showing {}; its hat: {hat}; the pet wears {worn}",
+                super::season_word(asked),
+                super::season_word(season)
+            );
+            match calendar::today() {
+                Some(t) => println!(
+                    "smoke: today is month {} day {} hour {}; the calendar would give {}",
+                    t.month,
+                    t.day,
+                    t.hour,
+                    super::season_word(Season::for_date(t.month, t.day, self.settings.birthday()))
+                ),
+                None => println!("smoke: the date could not be read"),
+            }
+            if self.model.has_fireflies() {
+                let flies: usize = self.display_buf.iter().map(|d| self.model.fireflies(d.id).len()).sum();
+                println!("smoke: fireflies: night {}, {flies} out", self.model.night());
+            }
+            let items = season_items(season);
+            println!(
+                "smoke: menu for this season: winter's items {}, pause {:?}, lights {}, piles {}, clear {:?}",
+                items.winter, items.pause, items.lights, items.piles, items.clear
+            );
+            if season == Season::None {
+                println!(
+                    "smoke: no season: {} ticks ({:.1} a second), big layer given back on {} of {} displays, {} frames of the lights band drawn, pet ground {:?}, play mode {}",
+                    self.idle_ticks,
+                    self.idle_ticks as f64 / seconds,
+                    self.idle_big.iter().filter(|(_, n)| *n >= IDLE_SETTLE).count(),
+                    self.overlays.len(),
+                    self.idle_band_frames,
+                    self.pet_ground,
+                    self.model.play_mode()
+                );
+            }
+        }
         if self.hidden() || self.suspended {
             println!(
                 "smoke: not drawing (paused {}, auto-paused {}, suspended {:?})",
@@ -316,15 +555,46 @@ impl App {
     fn apply(&mut self) {
         let s = self.settings.clone();
         self.model.apply(&s);
-        // Mute and switching sound off stop the engine at once
+        // Mute and switching sound off stop the engine at once. With no season nothing drives the
+        // sound any more, so it stops too.
         let (bells, ambience) = self.audio.apply_settings(&s);
-        if !bells && !ambience {
+        if (!bells && !ambience) || s.season == Season::None {
             self.audio.stop();
         }
         self.model.refresh_environment(&mut self.host);
         self.check_auto_pause();
+        self.wear_hat(s.season);
         self.claude.apply_settings(&s);
+        if s.season == Season::None && self.paused {
+            // Pausing belongs to a season, and with none the menu has no item to resume with:
+            // the overlays come back so the Claude status lights can show
+            self.set_paused(false);
+        }
         self.refresh_preferences();
+    }
+
+    /// Put the season's hat on the pet when the season changed: no season, no hat. In winter at
+    /// launch nothing is done, because the corner starts with the Santa cap on.
+    fn wear_hat(&mut self, season: Season) {
+        if season != self.hat_for {
+            self.hat_for = season;
+            self.claude.corner.set_hat(super::corner::season_hat(season));
+        }
+    }
+
+    /// The season the calendar asks for today, when it is followed and differs from the one showing
+    fn calendar_season(&self) -> Option<Season> {
+        if !self.settings.season_follows_calendar {
+            return None; // the clock is not even read
+        }
+        calendar::today().and_then(|t| calendar::season_change(&self.settings, t))
+    }
+
+    /// After dark or not, for the fireflies: from the clock, or forced for a `--smoke --night` run
+    fn update_night(&mut self) {
+        let night = (self.launch.smoke.is_some() && self.launch.smoke_night)
+            || calendar::today().is_some_and(|t| FireflySystem::dark_hour(t.hour));
+        self.model.set_night(night);
     }
 
     // MARK: Pausing
@@ -356,6 +626,12 @@ impl App {
             self.audio.stop();
             self.model.reset_clock();
             self.last_play_now = 0.0;
+            // Every layer just gave its memory back and is hidden, but may still hold its last
+            // picture. With no season the big layer is emptied again on the next tick; in a season
+            // other than winter the next frame is drawn whether or not there is something to show.
+            self.idle_big.clear();
+            self.wipe.clear();
+            self.wipe.extend(self.overlays.iter().map(|o| o.id));
         }
     }
 
@@ -376,6 +652,14 @@ impl App {
 
     fn periodic(&mut self) {
         self.check_auto_pause();
+        self.rejoin_spaces();
+        self.update_night();
+        // A new day may bring a new season; it is saved and applied like any other change
+        if let Some(season) = self.calendar_season() {
+            let mut s = self.settings.clone();
+            s.season = season;
+            self.set_settings(s);
+        }
         // Messages that arrived while the app was busy, and sessions that went quiet long ago
         self.claude_drain();
         self.claude.prune();
@@ -429,8 +713,16 @@ impl App {
             SystemEvent::DisplaysChanged => self.sync_screens(),
             SystemEvent::SuspendChanged(_) => self.refresh_suspended(),
             SystemEvent::AccessibilityChanged => self.model.refresh_environment(&mut self.host),
-            SystemEvent::SpaceChanged => {}
+            SystemEvent::SpaceChanged => self.rejoin_spaces(),
         }
+    }
+
+    /// Every window of the app that is shown belongs on every desktop; put back any that dropped off
+    fn rejoin_spaces(&self) {
+        for o in &self.overlays {
+            o.rejoin();
+        }
+        self.claude.corner.rejoin_spaces();
     }
 
     // MARK: Displays
@@ -462,6 +754,9 @@ impl App {
             }
         }
         self.overlays = keep;
+        // A display that went away takes its notes with it (it may come back as a new overlay)
+        self.idle_big.retain(|(id, _)| list.iter().any(|d| d.id == *id));
+        self.wipe.retain(|id| list.iter().any(|d| d.id == *id));
         self.display_buf = list;
         self.claude.corner.reposition();
         self.update_running();
@@ -497,6 +792,11 @@ impl App {
         if self.hidden() || self.suspended {
             return;
         }
+        if self.model.season() == Season::None {
+            self.frame_idle(id, now);
+            return;
+        }
+        self.idle_big.clear();
         // Whichever display ticks first advances the shared model
         let mut audio = Audio(&mut self.audio);
         self.model.advance_to(now, &mut self.host, Some(&mut audio));
@@ -517,11 +817,23 @@ impl App {
         let mut f = o.renderer.begin(&mut self.gpu);
         let festive_art = *self.festive_art.get_or_insert_with(|| FestiveArt::register(&mut f));
         let play_art = self.play_art.get_or_insert_with(|| PlayArt::register(&mut f));
-        if let Some(d) = model.display(id) {
-            f.flakes(d.flakes.flakes(), light);
+        // The season's pictures go into the atlas the first time it shows (winter has none)
+        let season = model.season();
+        if self.look_for != Some(season) {
+            self.look = winter_seasons::look(season, &mut f);
+            self.look_for = Some(season);
         }
-        f.powder(model.powder.grains(), light);
-        f.piles(&model.surfaces, light);
+        scene::draw_falling(&mut f, model, id, self.look.as_ref(), light);
+        if model.has_fireflies() {
+            let look = self.firefly_look.get_or_insert_with(|| winter_seasons::firefly_look(&mut f));
+            scene::draw_fireflies(&mut f, model, id, look, light);
+        }
+        // Outside winter a frame can be empty (nothing in the air, nothing on the ground). After a
+        // pause the layer may still hold its old picture, so that frame is drawn all the same.
+        let wiping = season != Season::Winter && self.wipe.contains(&id);
+        if wiping {
+            f.push(unseen_sprite(o.rect));
+        }
         let view = DisplayView {
             display_id: id,
             display: o.rect,
@@ -542,7 +854,17 @@ impl App {
             }
             wants_mouse = d.play.wants_mouse(cursor);
         }
-        f.finish();
+        let drawn = f.finish().drawn;
+        if season != Season::Winter {
+            if wiping && drawn {
+                self.wipe.retain(|w| *w != id);
+            }
+            // Winter always has snow in the air, so its big layer never hides. Another season can
+            // be empty for a while, and its lights and the Claude status lights must still show.
+            if !self.wipe.contains(&id) {
+                keep_band_on_screen(o);
+            }
+        }
         // The lights, sharp, in their own band
         let view = DisplayView {
             display_id: id,
@@ -563,6 +885,68 @@ impl App {
         // The user's frame-rate limit, halved while the system is short of power or running hot
         o.set_fps(model.target_fps());
         model.add_sync_time(t0.elapsed().as_nanos() as u64);
+    }
+
+    /// One display-link tick for display `id` with no season. Nothing is simulated and nothing
+    /// falls: the model's clock runs on (the status lights are timed by it), the pet stands on the
+    /// screen's bottom edge, the big layer is emptied and its memory given back once, and only the
+    /// thin band under the menu bar is drawn, and only while Claude's status has something to show.
+    fn frame_idle(&mut self, id: i64, now: f64) {
+        self.idle_ticks += 1;
+        self.model.advance_idle(now);
+        if self.pet_ground.is_some() {
+            self.pet_ground = None;
+            self.claude.corner.set_ground(None);
+        }
+        let status = self.claude.glow(self.model.time());
+        let alert_age = self.claude.alert_age();
+        let Some(o) = self.overlays.iter_mut().find(|o| o.id == id) else { return };
+        match self.idle_big.iter_mut().find(|(d, _)| *d == id) {
+            None => {
+                // One frame with nothing to see on it replaces whatever the last season left on
+                // screen (tried again on the next tick if the renderer could not draw now)
+                let rect = o.rect;
+                let mut f = o.renderer.begin(&mut self.gpu);
+                f.push(unseen_sprite(rect));
+                if f.finish().drawn {
+                    self.idle_big.push((id, 0));
+                }
+            }
+            Some((_, n)) if *n < IDLE_SETTLE => {
+                *n += 1;
+                if *n == IDLE_SETTLE {
+                    // The empty picture is up: the buffers and drawables go back, once. That
+                    // hides the layer, so it is shown again (empty) for the lights band that
+                    // hangs under it.
+                    o.renderer.release();
+                    keep_band_on_screen(o);
+                }
+            }
+            Some(_) => {}
+        }
+        let model = &self.model;
+        let view = DisplayView {
+            display_id: id,
+            display: o.rect,
+            top_inset: o.top_inset,
+            time: model.time(),
+            // With no season the lights are off in these settings, so the band shows Claude's
+            // status and nothing else
+            settings: model.settings(),
+            surfaces: &model.surfaces,
+            wind: &model.wind,
+            status,
+            alert_age,
+        };
+        let mut f = o.strip.begin(&mut self.gpu);
+        let festive_art = *self.festive_art.get_or_insert_with(|| FestiveArt::register(&mut f));
+        festive_art.draw_lights(&mut f, &view);
+        // With nothing to show this draws one empty frame after the lights go, then nothing
+        if f.finish().drawn {
+            self.idle_band_frames += 1;
+        }
+        o.set_capture(false);
+        o.set_fps(IDLE_FPS);
     }
 
     pub fn mouse(&mut self, id: i64, kind: MouseKind) {
@@ -630,8 +1014,22 @@ impl App {
         menu.removeAllItems();
         let s = self.settings.clone();
         let sep = || NSMenuItem::separatorItem(self.mtm);
+        let items = season_items(s.season);
 
-        menu.addItem(&self.item(if self.paused { "Resume Snow" } else { "Pause Snow" }, MenuAction::TogglePause, "p", false));
+        // The seasons: the calendar switch, the plain seasons, then the holiday looks
+        let mut seasons = vec![self.item("Follow the Calendar", MenuAction::ToggleCalendar, "", s.season_follows_calendar), sep()];
+        for (i, season) in Season::ALL.iter().enumerate() {
+            if *season == Season::Halloween {
+                seasons.push(sep());
+            }
+            seasons.push(self.item(season_menu_name(*season), MenuAction::Season(i), "", *season == s.season));
+        }
+        menu.addItem(&self.submenu("Season", seasons));
+
+        if let Some(what) = items.pause {
+            let title = format!("{} {what}", if self.paused { "Resume" } else { "Pause" });
+            menu.addItem(&self.item(&title, MenuAction::TogglePause, "p", false));
+        }
         if self.auto_paused {
             let note = self.item("Paused automatically (power settings)", MenuAction::None, "", false);
             unsafe { note.setAction(None) };
@@ -639,38 +1037,45 @@ impl App {
             menu.addItem(&note);
         }
         menu.addItem(&sep());
-        let themes = Theme::ALL.iter().enumerate().map(|(i, t)| self.item(t.display_name(), MenuAction::Theme(i), "", false)).collect();
-        menu.addItem(&self.submenu("Theme", themes));
-        for (i, p) in SnowPreset::ALL.iter().enumerate() {
-            menu.addItem(&self.item(p.display_name(), MenuAction::Weather(i), "", *p == s.weather));
+        if items.winter {
+            let themes = Theme::ALL.iter().enumerate().map(|(i, t)| self.item(t.display_name(), MenuAction::Theme(i), "", false)).collect();
+            menu.addItem(&self.submenu("Theme", themes));
+            for (i, p) in SnowPreset::ALL.iter().enumerate() {
+                menu.addItem(&self.item(p.display_name(), MenuAction::Weather(i), "", *p == s.weather));
+            }
+            menu.addItem(&sep());
+            // The cursor companion, its trail, the bells, Santa and the events are set in
+            // Preferences only: the menu holds what gets changed often
+            let lights = LightMode::ALL
+                .iter()
+                .enumerate()
+                .map(|(i, m)| self.item(m.display_name(), MenuAction::Lights(i), "", *m == s.lights))
+                .collect();
+            menu.addItem(&self.submenu("Christmas Lights", lights));
         }
-        menu.addItem(&sep());
-        let companions = CursorPreset::ALL
-            .iter()
-            .enumerate()
-            .map(|(i, p)| self.item(p.display_name(), MenuAction::Companion(i), "", *p == s.companion))
-            .collect();
-        menu.addItem(&self.submenu("Cursor Effect", companions));
-        let trails = TrailStyle::ALL
-            .iter()
-            .enumerate()
-            .map(|(i, t)| self.item(t.display_name(), MenuAction::Trail(i), "", *t == s.trail))
-            .collect();
-        menu.addItem(&self.submenu("Cursor Trail", trails));
-        let lights = LightMode::ALL
-            .iter()
-            .enumerate()
-            .map(|(i, m)| self.item(m.display_name(), MenuAction::Lights(i), "", *m == s.lights))
-            .collect();
-        menu.addItem(&self.submenu("Christmas Lights", lights));
-        menu.addItem(&self.item("Sleigh Bells", MenuAction::ToggleBells, "", s.bells));
+        // A season other than winter: its three levels, then its two switches
+        let tuning = s.season_tuning.get(s.season);
+        if let Some(names) = season_level_names(s.season) {
+            let now = season_level(s.season, tuning.amount);
+            for (i, name) in names.iter().enumerate() {
+                menu.addItem(&self.item(name, MenuAction::SeasonLevel(i), "", now == Some(i)));
+            }
+            menu.addItem(&sep());
+        }
+        if items.lights {
+            // Each season's string has its own name (Leaf Garland, Paper Lanterns, ...)
+            let string = winter_festive::garland_for(s.season).name();
+            menu.addItem(&self.item(string, MenuAction::ToggleSeasonLights, "", tuning.lights));
+        }
+        if items.piles {
+            menu.addItem(&self.item("Piles Up", MenuAction::ToggleSeasonPiles, "", tuning.piles));
+        }
         menu.addItem(&self.item("Mute All Sound", MenuAction::ToggleMute, "m", s.muted));
         menu.addItem(&sep());
-        menu.addItem(&self.item("Fly Santa Now", MenuAction::FlySanta, "", false));
-        menu.addItem(&self.item("Show an Event Now", MenuAction::ShowEvent, "", false));
-        menu.addItem(&self.item("Play Mode (Snowballs)", MenuAction::TogglePlay, "", self.model.play_mode()));
-        menu.addItem(&self.item("Clear Snow", MenuAction::ClearSnow, "c", false));
-        menu.addItem(&sep());
+        if let Some(title) = items.clear {
+            menu.addItem(&self.item(title, MenuAction::ClearSnow, "c", false));
+            menu.addItem(&sep());
+        }
         self.menu_sessions.clear();
         // The plan's limits, read again now so the line is current each time the menu opens.
         // Without Claude Code connected it shows only once there are numbers.
@@ -762,17 +1167,30 @@ impl App {
                 self.toggle_pet_hover();
                 return;
             }
+            MenuAction::Season(_)
+            | MenuAction::ToggleCalendar
+            | MenuAction::ToggleSeasonLights
+            | MenuAction::ToggleSeasonPiles
+            | MenuAction::SeasonLevel(_) => {
+                s = season_action(&s, action, calendar::today());
+            }
             MenuAction::None => return,
         }
         self.set_settings(s);
     }
 
+    /// Santa is winter's: in another season the button on the Decorations tab does nothing
     pub fn fly_santa_now(&mut self) {
-        self.model.start_flyover();
+        if self.settings.season == Season::Winter {
+            self.model.start_flyover();
+        }
     }
 
-    /// Cycles through the atmospheric events, for seeing how each looks
+    /// Cycles through the atmospheric events, for seeing how each looks (winter only, like Santa)
     pub fn show_event_now(&mut self) {
+        if self.settings.season != Season::Winter {
+            return;
+        }
         let e = AtmosEvent::ALL[self.event_cursor % AtmosEvent::ALL.len()];
         self.model.trigger(e);
         self.event_cursor += 1;
@@ -786,7 +1204,7 @@ impl App {
 
     pub fn refresh_preferences(&mut self) {
         if let Some(p) = &self.prefs {
-            p.refresh(&self.settings, self.launch_at_login(), DockTracker::has_access(), self.claude.connected(), &self.claude.status_line());
+            p.refresh(&self.settings, self.launch_at_login(), self.claude.connected(), &self.claude.status_line());
         }
     }
 
@@ -806,7 +1224,6 @@ impl App {
                 }
                 self.refresh_preferences();
             }
-            super::prefs::Change::DockAccess => DockTracker::request_access(),
             super::prefs::Change::ClaudeConnect => {
                 let r = if self.claude.connected() { self.claude.disconnect() } else { self.claude.connect() };
                 self.refresh_preferences();
@@ -953,11 +1370,6 @@ pub fn render_scale(backing: f64) -> f64 {
     if std::env::var_os("WINTER_RETINA").is_some() { backing } else { 1.0 }
 }
 
-pub fn snapshot_unsupported() -> i32 {
-    eprintln!("snapshot: not available in the Rust build yet (the renderer draws only to on-screen layers)");
-    2
-}
-
 /// True while the login session's screen is locked
 fn screen_locked() -> bool {
     use objc2_core_foundation::{CFBoolean, CFString, CFType};
@@ -969,4 +1381,194 @@ fn screen_locked() -> bool {
     }
     let v: &CFType = unsafe { &*v.cast() };
     v.downcast_ref::<CFBoolean>().is_some_and(|b| b.as_bool())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use winter_core::SeasonTuning;
+
+    #[test]
+    fn every_menu_action_survives_its_tag() {
+        let mut all = vec![
+            MenuAction::TogglePause,
+            MenuAction::ToggleBells,
+            MenuAction::ToggleMute,
+            MenuAction::FlySanta,
+            MenuAction::ShowEvent,
+            MenuAction::TogglePlay,
+            MenuAction::ClearSnow,
+            MenuAction::Preferences,
+            MenuAction::Quit,
+            MenuAction::TogglePetHover,
+            MenuAction::ToggleCalendar,
+            MenuAction::ToggleSeasonLights,
+            MenuAction::ToggleSeasonPiles,
+            MenuAction::None,
+        ];
+        all.extend((0..Theme::ALL.len()).map(MenuAction::Theme));
+        all.extend((0..SnowPreset::ALL.len()).map(MenuAction::Weather));
+        all.extend((0..CursorPreset::ALL.len()).map(MenuAction::Companion));
+        all.extend((0..TrailStyle::ALL.len()).map(MenuAction::Trail));
+        all.extend((0..LightMode::ALL.len()).map(MenuAction::Lights));
+        all.extend([0, 1, 57, 99].map(MenuAction::ClaudeSession));
+        all.extend((0..Season::ALL.len()).map(MenuAction::Season));
+        all.extend((0..SEASON_LEVELS).map(MenuAction::SeasonLevel));
+        let mut tags = Vec::new();
+        for a in &all {
+            let tag = a.encode();
+            assert_eq!(MenuAction::decode(tag), *a, "{a:?} as tag {tag}");
+            tags.push(tag);
+        }
+        // No two actions share a tag
+        tags.sort();
+        tags.dedup();
+        assert_eq!(tags.len(), all.len());
+    }
+
+    #[test]
+    fn the_old_tags_are_the_ones_they_always_were() {
+        // Winter's menu must act as before: its items keep their numbers
+        assert_eq!(MenuAction::TogglePause.encode(), 1);
+        assert_eq!(MenuAction::ClearSnow.encode(), 7);
+        assert_eq!(MenuAction::TogglePetHover.encode(), 10);
+        assert_eq!(MenuAction::Theme(2).encode(), 102);
+        assert_eq!(MenuAction::Weather(1).encode(), 201);
+        assert_eq!(MenuAction::Lights(2).encode(), 502);
+        assert_eq!(MenuAction::ClaudeSession(3).encode(), 603);
+    }
+
+    #[test]
+    fn season_tags_follow_the_season_list() {
+        for (i, s) in Season::ALL.iter().enumerate() {
+            assert_eq!(MenuAction::Season(s.index()).encode(), 700 + i as isize);
+            assert_eq!(MenuAction::decode(700 + i as isize), MenuAction::Season(i));
+        }
+        // A tag no item carries does nothing
+        assert_eq!(MenuAction::decode(14), MenuAction::None);
+        assert_eq!(MenuAction::decode(803), MenuAction::None);
+        assert_eq!(MenuAction::decode(-1), MenuAction::None);
+    }
+
+    #[test]
+    fn every_season_but_winter_and_none_has_three_levels() {
+        assert!(season_level_names(Season::Winter).is_none() && season_level_names(Season::None).is_none());
+        for s in Season::ALL.into_iter().filter(|s| !matches!(s, Season::None | Season::Winter)) {
+            let names = season_level_names(s).unwrap();
+            assert!(names[0] != names[1] && names[1] != names[2] && names[0] != names[2], "{s:?}");
+            let amounts = season_level_amounts(s);
+            assert!(amounts[0] < amounts[1] && amounts[1] < amounts[2], "{s:?}");
+            let mut settings = AppSettings { season: s, ..AppSettings::default() };
+            for (i, amount) in amounts.iter().enumerate() {
+                settings = season_action(&settings, MenuAction::SeasonLevel(i), None);
+                let t = settings.season_tuning.get(s);
+                assert_eq!(t.amount, *amount, "{s:?} level {i}");
+                // The level survives the range the simulation keeps amounts in
+                assert_eq!(t.clamped().amount, *amount, "{s:?} level {i}");
+                assert_eq!(season_level(s, t.amount), Some(i), "{s:?}");
+            }
+            // An amount between two levels ticks none of them
+            assert_eq!(season_level(s, amounts[1] + 0.1), None);
+        }
+        // Winter and no season have no level to set
+        let w = AppSettings::default();
+        assert_eq!(season_action(&w, MenuAction::SeasonLevel(2), None), w);
+    }
+
+    #[test]
+    fn winter_keeps_its_own_menu() {
+        let w = season_items(Season::Winter);
+        assert_eq!(w, SeasonItems { winter: true, pause: Some("Snow"), lights: false, piles: false, clear: Some("Clear Snow") });
+    }
+
+    #[test]
+    fn no_season_has_nothing_to_pause_light_or_clear() {
+        let n = season_items(Season::None);
+        assert_eq!(n, SeasonItems { winter: false, pause: None, lights: false, piles: false, clear: None });
+    }
+
+    #[test]
+    fn other_seasons_get_lights_and_pile_items_only_when_they_can_pile() {
+        for s in Season::ALL.into_iter().filter(|s| !matches!(s, Season::None | Season::Winter)) {
+            let it = season_items(s);
+            assert!(!it.winter && it.lights, "{s:?}");
+            assert_eq!(it.pause, Some(s.display_name()), "{s:?}");
+            let can_pile = winter_seasons::spec(s).pile_height > 0.0;
+            assert_eq!(it.piles, can_pile, "{s:?}");
+            assert_eq!(it.clear, can_pile.then_some("Clear Piles"), "{s:?}");
+        }
+    }
+
+    #[test]
+    fn only_summer_has_a_longer_name_in_the_menu() {
+        assert_eq!(season_menu_name(Season::Summer), "Summer (fireflies after dark)");
+        for s in Season::ALL.into_iter().filter(|s| *s != Season::Summer) {
+            assert_eq!(season_menu_name(s), s.display_name());
+        }
+    }
+
+    fn today(month: u32, day: u32) -> Option<calendar::Today> {
+        Some(calendar::Today { month, day, hour: 9 })
+    }
+
+    #[test]
+    fn picking_a_season_in_the_menu_sets_it_and_stops_the_calendar() {
+        let before = AppSettings { season: Season::Winter, season_follows_calendar: true, ..AppSettings::default() };
+        let after = season_action(&before, MenuAction::Season(Season::Rain.index()), today(7, 4));
+        assert_eq!((after.season, after.season_follows_calendar), (Season::Rain, false));
+        // Nothing else moved
+        assert_eq!(after, AppSettings { season: Season::Rain, season_follows_calendar: false, ..before.clone() });
+        // A number past the list picks the last season, never panics
+        assert_eq!(season_action(&before, MenuAction::Season(99), today(7, 4)).season, Season::NewYear);
+    }
+
+    #[test]
+    fn follow_the_calendar_in_the_menu_takes_the_season_from_the_date_at_once() {
+        let before = AppSettings { season: Season::Rain, ..AppSettings::default() };
+        let on = season_action(&before, MenuAction::ToggleCalendar, today(4, 10));
+        assert_eq!((on.season, on.season_follows_calendar), (Season::Spring, true));
+        // Off again: the season stays
+        let off = season_action(&on, MenuAction::ToggleCalendar, today(7, 4));
+        assert_eq!((off.season, off.season_follows_calendar), (Season::Spring, false));
+    }
+
+    #[test]
+    fn the_two_switches_change_only_the_season_showing() {
+        let before = AppSettings { season: Season::Autumn, ..AppSettings::default() };
+        // A season's string is on to begin with: the switch takes it down
+        let lit = season_action(&before, MenuAction::ToggleSeasonLights, None);
+        assert_eq!(lit.season_tuning.autumn, SeasonTuning { lights: false, ..SeasonTuning::default() });
+        assert_eq!(lit.season_tuning.spring, SeasonTuning::default());
+        let flat = season_action(&lit, MenuAction::ToggleSeasonPiles, None);
+        assert_eq!(flat.season_tuning.autumn, SeasonTuning { lights: false, piles: false, ..SeasonTuning::default() });
+        // Winter's lights are its own setting and are not touched
+        assert_eq!(lit.lights, before.lights);
+        // In winter and with no season the two switches do nothing
+        for s in [Season::Winter, Season::None] {
+            let before = AppSettings { season: s, ..AppSettings::default() };
+            assert_eq!(season_action(&before, MenuAction::ToggleSeasonLights, None), before);
+            assert_eq!(season_action(&before, MenuAction::ToggleSeasonPiles, None), before);
+        }
+    }
+
+    #[test]
+    fn other_actions_leave_the_settings_alone() {
+        let before = AppSettings::default();
+        for a in [MenuAction::TogglePause, MenuAction::ToggleMute, MenuAction::Weather(1), MenuAction::Quit, MenuAction::None] {
+            assert_eq!(season_action(&before, a, today(7, 4)), before);
+        }
+    }
+
+    #[test]
+    fn the_unseen_sprite_adds_no_light_and_lies_off_the_display() {
+        let d = winter_core::Rect::new(0.0, 0.0, 1440.0, 900.0);
+        let s = unseen_sprite(d);
+        assert_eq!(s.rgba, [0, 0, 0, 0]);
+        assert!(s._pad & winter_render::flags::ADDITIVE != 0, "kept by the batch only as an additive sprite");
+        assert!((s.x as f64) < d.min_x && (s.y as f64) < d.min_y);
+        // The batch keeps it, so a frame that holds only this sprite is still drawn
+        let mut b = winter_render::SpriteBatch::with_capacity(4);
+        b.push(s);
+        assert_eq!(b.len(), 1);
+    }
 }

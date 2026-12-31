@@ -17,6 +17,7 @@ winter-render.workspace = true
 winter-audio.workspace = true
 winter-festive.workspace = true
 winter-play.workspace = true
+winter-seasons.workspace = true
 winter-claude.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]

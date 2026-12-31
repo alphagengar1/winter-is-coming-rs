@@ -4,6 +4,7 @@
 
 mod app;
 mod awake;
+mod calendar;
 mod claude;
 mod corner;
 mod delegate;
@@ -12,6 +13,7 @@ mod hotkeys;
 mod overlay;
 mod petart;
 mod prefs;
+pub mod scene;
 mod rowlook;
 
 use std::cell::RefCell;
@@ -19,10 +21,12 @@ use std::cell::RefCell;
 use objc2::runtime::ProtocolObject;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
-use winter_core::CursorPreset;
+use winter_core::{CursorPreset, Season};
 
 pub use app::App;
 use delegate::Delegate;
+/// The lights band of a display; the snapshot tool draws the same band
+pub(crate) use overlay::strip_rect;
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -48,13 +52,43 @@ pub struct Launch {
     /// Smoke test: run for this many seconds, print statistics and quit. Touches no stored settings.
     pub smoke: Option<f64>,
     pub smoke_preset: Option<CursorPreset>,
+    /// With a smoke test: read the settings from this file (never written) instead of the defaults
+    pub smoke_settings: Option<String>,
+    /// With a smoke test: show this season for the run, whatever the settings and the calendar say
+    pub smoke_season: Option<Season>,
+    /// With a smoke test: treat it as after dark for the run, whatever the clock says (fireflies)
+    pub smoke_night: bool,
+}
+
+/// A season by the name the command line uses: its display name in lower case, with "valentines"
+/// for Valentine's Day and "new-year" for New Year ("none" is no season)
+pub(crate) fn season_named(name: &str) -> Option<Season> {
+    Season::ALL.into_iter().find(|s| season_word(*s) == name)
+}
+
+/// The command line's word for a season
+pub(crate) fn season_word(s: Season) -> &'static str {
+    match s {
+        Season::None => "none",
+        Season::Winter => "winter",
+        Season::Autumn => "autumn",
+        Season::Spring => "spring",
+        Season::Summer => "summer",
+        Season::Rain => "rain",
+        Season::Confetti => "confetti",
+        Season::Halloween => "halloween",
+        Season::Valentines => "valentines",
+        Season::NewYear => "new-year",
+    }
 }
 
 pub fn main(args: Vec<String>) -> i32 {
-    let Some(mtm) = MainThreadMarker::new() else { return 1 };
     if args.iter().any(|a| a == "--snapshot") {
-        return app::snapshot_unsupported();
+        // Scripted scenes drawn off screen to PNG files. Returns before anything of the app starts:
+        // no menu bar item, no windows, no Claude corner, no stored settings.
+        return crate::snapshot::run(&args);
     }
+    let Some(mtm) = MainThreadMarker::new() else { return 1 };
     if let Some(dir) = value(&args, "--make-icon") {
         // Used by Scripts/bundle.sh: writes the app icon as an .iconset folder
         return if crate::icon::write_iconset(dir) { 0 } else { 1 };
@@ -69,9 +103,11 @@ pub fn main(args: Vec<String>) -> i32 {
     }
     if let Some(prefix) = value(&args, "--corner-snapshot") {
         // Look check: renders the pet in each animation and the tray with sample rows to PNG files,
-        // touching no stored settings
+        // touching no stored settings. `--hat none|tall|swap` takes the Santa cap off, puts on a test hat,
+        // or tries both and puts the Santa cap back (the pictures must match a run without `--hat`).
+        // `--hat <season>` (autumn, new-year, ...) puts on that season's hat.
         let _app = NSApplication::sharedApplication(mtm);
-        return corner::snapshot(mtm, prefix);
+        return corner::snapshot(mtm, prefix, value(&args, "--hat"));
     }
     if let Some(prefix) = value(&args, "--preferences-snapshot") {
         // Layout check: renders each Preferences tab with default settings, touching no stored settings
@@ -79,6 +115,18 @@ pub fn main(args: Vec<String>) -> i32 {
         return prefs::snapshot_tabs(mtm, prefix);
     }
 
+    // `--smoke N --season NAME`: that season for this run only (a smoke run saves nothing)
+    let smoke_season = match value(&args, "--season") {
+        None => None,
+        Some(name) => match season_named(name) {
+            Some(s) => Some(s),
+            None => {
+                let names: Vec<&str> = Season::ALL.into_iter().map(season_word).collect();
+                eprintln!("--season takes one of {}, not {name}", names.join(", "));
+                return 2;
+            }
+        },
+    };
     let launch = Launch {
         smoke: args
             .iter()
@@ -90,6 +138,9 @@ pub fn main(args: Vec<String>) -> i32 {
             "none" => Some(CursorPreset::None),
             _ => None,
         }),
+        smoke_settings: value(&args, "--settings").map(str::to_string),
+        smoke_season,
+        smoke_night: args.iter().any(|a| a == "--night"),
     };
 
     let ns_app = NSApplication::sharedApplication(mtm);
@@ -110,5 +161,30 @@ pub(crate) fn uninstall() {
     let app = APP.with(|a| a.borrow_mut().take());
     if let Some(mut app) = app {
         app.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_season_has_a_command_line_word_and_it_reads_back() {
+        for s in Season::ALL {
+            let word = season_word(s);
+            assert_eq!(season_named(word), Some(s));
+            // Lower case, no spaces: one word on a command line
+            assert!(word.chars().all(|c| c.is_ascii_lowercase() || c == '-'), "{word}");
+        }
+        assert_eq!(season_named("new-year"), Some(Season::NewYear));
+        assert_eq!(season_named("valentines"), Some(Season::Valentines));
+        assert_eq!(season_named("none"), Some(Season::None));
+    }
+
+    #[test]
+    fn other_words_are_not_seasons() {
+        for word in ["", "Winter", "newyear", "new year", "fall", "tall", "swap"] {
+            assert_eq!(season_named(word), None, "{word}");
+        }
     }
 }

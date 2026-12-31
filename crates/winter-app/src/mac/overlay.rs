@@ -7,7 +7,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol};
 use objc2::{define_class, msg_send, sel, DefinedClass, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSBackingStoreType, NSColor, NSEvent, NSPanel, NSScreen, NSView, NSWindowCollectionBehavior, NSWindowStyleMask,
+    NSBackingStoreType, NSColor, NSEvent, NSPanel, NSScreen, NSView, NSWindow, NSWindowCollectionBehavior, NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect, NSRunLoop, NSRunLoopCommonModes, NSSize};
 use objc2_quartz_core::{CADisplayLink, CAFrameRateRange};
@@ -142,7 +142,33 @@ fn ns_rect(r: Rect) -> NSRect {
     NSRect::new(NSPoint::new(r.min_x, r.min_y), NSSize::new(r.width, r.height))
 }
 
+/// On every desktop, also over full-screen apps, and left alone by Mission Control
+pub fn all_spaces() -> NSWindowCollectionBehavior {
+    NSWindowCollectionBehavior::CanJoinAllSpaces
+        | NSWindowCollectionBehavior::Stationary
+        | NSWindowCollectionBehavior::FullScreenAuxiliary
+        | NSWindowCollectionBehavior::IgnoresCycle
+}
+
+/// macOS now and then leaves one of the app's windows on a single desktop although it is set to
+/// show on all of them (seen after days of running; what sets it off is not known). A shown window
+/// that is not on the desktop in front gets its setting sent again and is brought here.
+pub fn rejoin_spaces(w: &NSWindow) {
+    if w.isVisible() && !w.isOnActiveSpace() {
+        w.setCollectionBehavior(NSWindowCollectionBehavior(0));
+        w.setCollectionBehavior(all_spaces());
+        w.orderFrontRegardless();
+    }
+}
+
 impl Overlay {
+    /// Back onto every desktop, should the window have dropped to one
+    pub fn rejoin(&self) {
+        if self.ordered_in {
+            rejoin_spaces(&self.window);
+        }
+    }
+
     pub fn new(mtm: MainThreadMarker, gpu: &Gpu, id: i64, rect: Rect, screen: &NSScreen, scale: f64) -> Self {
         let frame = ns_rect(rect);
         // A non-activating panel can take a click (to grab a snowball) without stealing focus from your apps
@@ -163,12 +189,7 @@ impl Overlay {
         window.setHasShadow(false);
         window.setIgnoresMouseEvents(true); // clicks pass straight through
         window.setLevel(overlay_level());
-        window.setCollectionBehavior(
-            NSWindowCollectionBehavior::CanJoinAllSpaces
-                | NSWindowCollectionBehavior::Stationary
-                | NSWindowCollectionBehavior::FullScreenAuxiliary
-                | NSWindowCollectionBehavior::IgnoresCycle,
-        );
+        window.setCollectionBehavior(all_spaces());
 
         let view: Retained<OverlayView> = {
             let this = OverlayView::alloc(mtm).set_ivars(Cell::new(id));

@@ -1,0 +1,12 @@
+[package]
+name = "winter-seasons"
+version = "0.1.0"
+description = "The seasons for WinterIsComing: what falls, how it looks, and the hat the corner pet wears. Pure Rust, drawn in code."
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+winter-core.workspace = true
+winter-render.workspace = true
+winter-festive.workspace = true

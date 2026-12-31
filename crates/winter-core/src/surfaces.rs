@@ -164,6 +164,8 @@ pub struct SurfaceManager {
     /// Until this time, windows that move only sideways are part of a desktop (Space) slide: their
     /// snow rides along with no shaking, sliding or shedding
     space_slide_until: f64,
+    /// Height (global y) of the surface the last landing hit
+    last_landing_y: f64,
 }
 
 impl SurfaceManager {
@@ -202,6 +204,7 @@ impl SurfaceManager {
             rect_scratch: Vec::new(),
             settling: false,
             space_slide_until: f64::NEG_INFINITY,
+            last_landing_y: 0.0,
             seed,
         };
         m.set_displays(displays);
@@ -253,6 +256,12 @@ impl SurfaceManager {
     pub fn limbo_count(&self) -> usize {
         self.limbo.len()
     }
+    /// Where the last `Contact::Landed` happened: the global y of the surface line it hit (a window's
+    /// top, the Dock's top or the bottom of a display) plus the height of the pile at that spot as it
+    /// was just before the landing. With no pile it is the surface line itself.
+    pub fn last_landing_y(&self) -> f64 {
+        self.last_landing_y
+    }
 
     #[inline(always)]
     fn at(&self, k: usize) -> &Surface {
@@ -272,6 +281,19 @@ impl SurfaceManager {
     /// Windows on screen, front to back
     pub fn windows(&self) -> impl Iterator<Item = &Surface> + '_ {
         self.windows.iter().map(move |&k| self.at(k))
+    }
+
+    /// Knock all the snow off every window on screen, as loose powder that falls from where it
+    /// lay: what a hard shake does to one window, for all of them at once (Mission Control)
+    pub fn shed_windows(&mut self, powder: &mut PowderSystem, time: f64) {
+        for i in 0..self.windows.len() {
+            let k = self.windows[i];
+            let s = self.slab[k].as_mut().expect("live slab slot");
+            if s.state == SurfaceState::Present && s.field.area() > 0.0 {
+                shed(s, 1.0, 0.0, 0.0, powder, time);
+                s.kin.reset();
+            }
+        }
     }
 
     /// Windows that just left the screen and are still drawn while their fate is decided
@@ -776,6 +798,7 @@ impl SurfaceManager {
                 if let Some(c) = d.field.col(x) {
                     let s = d.field.surface(c);
                     if prev_y >= s && y < s {
+                        self.last_landing_y = s;
                         return Contact::Landed(d.field.deposit(x, area * dock_gain));
                     }
                 }
@@ -795,6 +818,7 @@ impl SurfaceManager {
                         if s.field.visible()[c] {
                             let surf = s.field.surface(c);
                             if prev_y >= surf && y < surf {
+                                self.last_landing_y = surf;
                                 return Contact::Landed(s.field.deposit(x, area));
                             }
                         }
@@ -824,6 +848,7 @@ impl SurfaceManager {
             if let Some(g) = self.grounds.get_mut(k) {
                 if let Some(c) = g.field.col(x) {
                     if y < g.field.surface(c) {
+                        self.last_landing_y = g.field.surface(c);
                         let stuck = if g.field.visible()[c] { g.field.deposit(x, area) } else { 0.0 };
                         return Contact::Landed(stuck);
                     }

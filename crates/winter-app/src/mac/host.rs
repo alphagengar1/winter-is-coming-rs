@@ -3,11 +3,13 @@
 
 use std::ffi::c_void;
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use objc2::MainThreadMarker;
 use objc2_core_foundation::{CFDictionary, CFNumber, CFString, CFType, CGRect};
 use objc2_core_graphics::{
-    kCGNullWindowID, kCGWindowAlpha, kCGWindowBounds, kCGWindowLayer, kCGWindowNumber, kCGWindowOwnerPID,
+    kCGNullWindowID, kCGWindowAlpha, kCGWindowBounds, kCGWindowLayer, kCGWindowNumber, kCGWindowOwnerName,
+    kCGWindowOwnerPID,
     CGDisplayBounds, CGMainDisplayID, CGRectMakeWithDictionaryRepresentation, CGWindowListCopyWindowInfo,
     CGWindowListOption,
 };
@@ -72,7 +74,8 @@ impl Host for SystemHost {
         // Windows that leave during or right after a desktop slide went to the other desktop: keep
         // their snow out of sight at once, instead of drawing it on the new desktop while waiting
         // for macOS to report the change
-        if slid_within(1.0) && self.source.still_exists(id) {
+        // The same for windows that Mission Control took out of the list
+        if (slid_within(1.0) || spread_within(1.0)) && self.source.still_exists(id) {
             return VanishDecision::Keep;
         }
         self.source.classify(id, elapsed)
@@ -95,6 +98,14 @@ impl Host for SystemHost {
         NSEvent::pressedMouseButtons() != 0
     }
 
+    fn windows_moving(&mut self) -> bool {
+        windows_moving()
+    }
+
+    fn windows_spread(&mut self) -> bool {
+        spread_within(0.15)
+    }
+
     fn typing(&mut self) -> bool {
         CGEventSource::seconds_since_last_event_type(CGEventSourceStateID::CombinedSessionState, CGEventType::KeyDown) < 1.2
     }
@@ -115,7 +126,9 @@ impl Host for SystemHost {
 /// millisecond to over 10 ms depending on what the server is doing, and that wait must not hold up
 /// a frame while nothing moves. Each request then returns the list from the previous request (one
 /// poll interval old) and starts a new read. While a mouse button is down a window may be moving,
-/// so the host reads on the main thread instead ([`read_now`](Self::read_now)).
+/// so the host reads on the main thread instead ([`read_now`](Self::read_now)). Between requests
+/// the thread also looks by itself ([`WATCH_IDLE`]) and keeps the stored list fresh, so a move
+/// nobody announced is seen within a couple of frames.
 struct WindowReader {
     shared: Arc<(Mutex<ReaderState>, Condvar)>,
     /// Results older than this request number are not used
@@ -176,27 +189,67 @@ impl WindowReader {
     }
 }
 
+/// How often the thread looks at the windows by itself while nothing is moving. The app asks only
+/// five times a second then, and each answer is one request old, so without this a window that
+/// starts to move (Mission Control, a tiling tool, an app moving itself: nothing that holds a mouse
+/// button) was not seen for up to 0.4 s, most of the length of the animation.
+const WATCH_IDLE: Duration = Duration::from_millis(33);
+/// The same while windows are moving, so each frame gets positions a few ms old
+const WATCH_MOVING: Duration = Duration::from_millis(8);
+/// With no request for this long nothing is being drawn (paused, no season): stop looking
+const WATCH_STOPS_AFTER: Duration = Duration::from_secs(1);
+/// How long after the last change windows still count as moving
+const MOVING_FOR_MS: u64 = 300;
+
 fn reader_loop(shared: &(Mutex<ReaderState>, Condvar)) {
     let (lock, cv) = shared;
     let my_pid = std::process::id() as i32;
     let mut list = WindowList::default();
     let mut done = 0;
+    let mut last_request = Instant::now();
     loop {
-        let n = {
+        // Wait for a request, or for the next look of our own
+        let asked = {
             let mut st = lock.lock().unwrap();
-            while st.requested == done {
-                st = cv.wait(st).unwrap();
+            loop {
+                if st.requested != done {
+                    break Some(st.requested);
+                }
+                if last_request.elapsed() > WATCH_STOPS_AFTER {
+                    st = cv.wait(st).unwrap();
+                    continue;
+                }
+                let gap = if windows_moving() { WATCH_MOVING } else { WATCH_IDLE };
+                let (guard, timeout) = cv.wait_timeout(st, gap).unwrap();
+                st = guard;
+                if timeout.timed_out() && st.requested == done {
+                    break None;
+                }
             }
-            st.requested
         };
         read_windows(&mut list, my_pid);
-        done = n;
         let mut st = lock.lock().unwrap();
-        st.windows.clear();
-        st.windows.extend_from_slice(list.as_slice());
-        st.answered = n;
-        cv.notify_all();
+        if st.windows.as_slice() != list.as_slice() {
+            LAST_MOVE_MS.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
+            st.windows.clear();
+            st.windows.extend_from_slice(list.as_slice());
+        }
+        if let Some(n) = asked {
+            done = n;
+            last_request = Instant::now();
+            st.answered = n;
+            cv.notify_all();
+        }
     }
+}
+
+/// When the window list last differed from the read before it (ms since the Unix epoch)
+static LAST_MOVE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A window moved, changed size, opened or closed within the last moments
+fn windows_moving() -> bool {
+    let last = LAST_MOVE_MS.load(std::sync::atomic::Ordering::Relaxed);
+    last != 0 && now_ms().saturating_sub(last) < MOVING_FOR_MS
 }
 
 // Read all window frames (the window server's origin is top-left, ours is bottom-left, so flip y)
@@ -207,6 +260,7 @@ fn read_windows(list: &mut WindowList, my_pid: i32) {
         let h = CGDisplayBounds(CGMainDisplayID()).size.height;
         let mut raws: Vec<RawWindow> = Vec::with_capacity(info.count() as usize);
         let mut overlays: Vec<RawWindow> = Vec::new();
+        let mut spread = false;
         for i in 0..info.count() {
             let d = unsafe { info.value_at_index(i) };
             if d.is_null() {
@@ -215,6 +269,9 @@ fn read_windows(list: &mut WindowList, my_pid: i32) {
             let d: &CFType = unsafe { &*d.cast() };
             let Some(d) = d.downcast_ref::<CFDictionary>() else { continue };
             if let Some(raw) = unsafe { read_raw(d) } {
+                if raw.layer == SPREAD_LAYER && raw.width >= 400.0 && unsafe { owned_by_dock(d) } {
+                    spread = true;
+                }
                 if raw.pid == my_pid {
                     if raw.layer as isize == super::overlay::overlay_level() {
                         overlays.push(raw);
@@ -235,6 +292,14 @@ fn read_windows(list: &mut WindowList, my_pid: i32) {
         if shifts.iter().any(|(r, dx)| dx.abs() > r.size.width / 2.0) {
             LAST_FAR_SLIDE_MS.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
         }
+        // Mission Control (and the other views where the Dock spreads the windows out) shrinks and
+        // moves every window in a quarter of a second. Snow drawn a frame or two late cannot stay on
+        // them, so while it is up no windows are reported, and the model knocks the snow off them
+        // as it opens ([`Host::windows_spread`]). They start bare when it closes.
+        if spread {
+            LAST_SPREAD_MS.store(now_ms(), std::sync::atomic::Ordering::Relaxed);
+            raws.clear();
+        }
         for raw in &mut raws {
             let (cx, cy) = (raw.x + raw.width / 2.0, raw.y + raw.height / 2.0);
             if let Some((_, dx)) = shifts.iter().find(|(r, _)| {
@@ -251,6 +316,23 @@ fn read_windows(list: &mut WindowList, my_pid: i32) {
 
 /// When a desktop slide was last seen (ms since the Unix epoch), from any window read
 static LAST_SLIDE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The layer of the full-screen window the Dock puts up for Mission Control. It appears a frame or
+/// so before the windows start to shrink and goes as they land back (measured on macOS 26).
+const SPREAD_LAYER: i32 = 18;
+
+/// When that window was last seen (ms since the Unix epoch)
+static LAST_SPREAD_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Mission Control is up or closed within `secs`
+fn spread_within(secs: f64) -> bool {
+    let last = LAST_SPREAD_MS.load(std::sync::atomic::Ordering::Relaxed);
+    last != 0 && (now_ms().saturating_sub(last) as f64) < secs * 1000.0
+}
+
+unsafe fn owned_by_dock(d: &CFDictionary) -> bool {
+    get(d, kCGWindowOwnerName).and_then(|v| v.downcast_ref::<CFString>()).is_some_and(|n| n.to_string() == "Dock")
+}
 
 /// When the overlay was last seen more than half a screen away (the old desktop mostly gone)
 static LAST_FAR_SLIDE_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
